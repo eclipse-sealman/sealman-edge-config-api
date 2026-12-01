@@ -4,13 +4,6 @@ import base64
 
 load_dotenv()
 
-# Dependencies
-LAN_EDGE_TEMPLATE_VERSIONS = []
-LAN_EDGE_TEMPLATES = os.getenv("LAN_EDGE_TEMPLATES")
-if LAN_EDGE_TEMPLATES is not None:
-    lan_edge_templates = [t.strip() for t in LAN_EDGE_TEMPLATES.split(",")]
-    LAN_EDGE_TEMPLATE_VERSIONS.extend(lan_edge_templates)
-
 # AAD login URL
 AZURE_AD_INSTANCE = "https://login.microsoftonline.com/"
 

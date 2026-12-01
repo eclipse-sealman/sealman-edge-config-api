@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 import pytest
-from constants import LAN_EDGE_TEMPLATE_VERSIONS
+from constants import BOOTSTRAP_SEMS_TEMPLATE_NAME
 from routers.smart_ems.routes.post_smart_ems_config_nat import post_smart_ems_config_nat
 from exceptions import SEMSError, UnmatchedDependency
 from routers.smart_ems.schemas import NatConfig, NatRule
@@ -312,7 +312,7 @@ async def test_post_smart_ems_config_nat_unsupported_template(mock_device_info, 
     with pytest.raises(UnmatchedDependency) as excinfo:
         await post_smart_ems_config_nat("test_device", mock_config)
 
-    expected_message = (f"this function is only supported by devices using the <{LAN_EDGE_TEMPLATE_VERSIONS}>"
+    expected_message = (f"this function is only supported by devices using the <{BOOTSTRAP_SEMS_TEMPLATE_NAME}>"
                         f" template. Currently <unsupported_template> is in use")
     assert str(excinfo.value) == expected_message
     assert excinfo.value.status_code == 400
