@@ -1,6 +1,6 @@
 from smart_ems import SmartEMS
 from exceptions import UnmatchedDependency, SEMSError
-from constants import LAN_EDGE_TEMPLATE_VERSIONS
+from constants import BOOTSTRAP_SEMS_TEMPLATE_NAME
 
 
 def extract_device_variables(device_info):
@@ -29,8 +29,8 @@ async def get_smart_ems_config_cellular(device: str):
         raise UnmatchedDependency("the device needs to be enabled in smart-ems for this function", status_code=400)
 
     # check for supported template
-    if device_template not in LAN_EDGE_TEMPLATE_VERSIONS:
-        raise UnmatchedDependency(f"this function is only supported by devices using the <{LAN_EDGE_TEMPLATE_VERSIONS}>"
+    if device_template != BOOTSTRAP_SEMS_TEMPLATE_NAME:
+        raise UnmatchedDependency(f"this function is only supported by devices using the <{BOOTSTRAP_SEMS_TEMPLATE_NAME}>"
                                   f" template. Currently <{device_template}> is in use", status_code=400)
 
     # check if device is capable of cellular
