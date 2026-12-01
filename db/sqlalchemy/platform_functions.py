@@ -18,6 +18,7 @@ class SqlAlchemyPlatformFunctionsRepository(PlatformFunctionsRepository):
         return PlatformFunctionSettings(
             network_scan_enabled=row.network_scan_enabled,
             azure_iot_edge_enabled=row.azure_iot_edge_enabled,
+            azure_dps_enabled=row.azure_dps_enabled,
         )
 
     async def save_functions(self, settings: PlatformFunctionSettings) -> PlatformFunctionSettings:
@@ -25,12 +26,14 @@ class SqlAlchemyPlatformFunctionsRepository(PlatformFunctionsRepository):
             id=1,
             network_scan_enabled=settings.network_scan_enabled,
             azure_iot_edge_enabled=settings.azure_iot_edge_enabled,
+            azure_dps_enabled=settings.azure_dps_enabled,
         )
         stmt = stmt.on_conflict_do_update(
             index_elements=[PlatformFunctions.id],
             set_={
                 "network_scan_enabled": stmt.excluded.network_scan_enabled,
                 "azure_iot_edge_enabled": stmt.excluded.azure_iot_edge_enabled,
+                "azure_dps_enabled": stmt.excluded.azure_dps_enabled,
                 "updated_at": stmt.excluded.updated_at,
             },
         )

@@ -33,14 +33,18 @@ async def _send(client, method, path, body):
 async def _set_network_scan(client, enabled: bool):
     response = await client.put("/platform/functions", json={"network_scan_enabled": enabled, "azure_iot_edge_enabled": True})
     assert response.status_code == 200, response.text
-    assert response.json() == {"network_scan_enabled": enabled, "azure_iot_edge_enabled": True}
+    assert response.json() == {
+        "network_scan_enabled": enabled,
+        "azure_iot_edge_enabled": True,
+        "azure_dps_enabled": True,
+    }
 
 
 class TestSettings:
     async def test_functions_enabled_by_default(self, client):
         response = await client.get("/platform/functions")
         assert response.status_code == 200
-        assert response.json() == {"network_scan_enabled": True, "azure_iot_edge_enabled": True}
+        assert response.json() == {"network_scan_enabled": True, "azure_iot_edge_enabled": True, "azure_dps_enabled": True}
 
     async def test_toggle_is_persisted(self, client):
         await _set_network_scan(client, False)
@@ -57,7 +61,7 @@ class TestSettings:
             pushed.append((name, value))
 
         monkeypatch.setattr(platform_router.SmartEMS, "set_variable_for_all_devices", _fake_set_variable)
-        body = {"network_scan_enabled": True, "azure_iot_edge_enabled": False}
+        body = {"network_scan_enabled": True, "azure_iot_edge_enabled": False, "azure_dps_enabled": True}
 
         assert (await client.put("/platform/functions", json=body)).json() == body
         assert (await client.put("/platform/functions", json=body)).status_code == 200

@@ -1,4 +1,5 @@
 {
+    {# Devices without azure_provisioning (e.g. SEMS devices that predate it) get no azure block: their provisioning is unknown. #}
     {% if azure_provisioning is defined and azure_provisioning in ['manual', 'dps'] and azure_iot_edge_enabled|default('true') != 'false' %}
     "azure": {
         "config": {
@@ -12,7 +13,7 @@
             "provisioning": {
                 "source": "dps",
                 "global_endpoint": "https://global.azure-devices-provisioning.net",
-                "id_scope": "{{ iotedge_dps_id_scope | default('00000000') }}",
+                "id_scope": "{{ iotedge_dps_id_scope | default('') }}",
                 "dynamic_reprovisioning": false,
                 "attestation": {
                     "method": "tpm",

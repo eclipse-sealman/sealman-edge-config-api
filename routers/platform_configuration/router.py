@@ -21,7 +21,7 @@ from .schemas import (
 )
 
 from .service import (get_available_templates, test_device_config, validate_template_variable)
-from .readiness import missing_required_variables
+from .readiness import missing_required_variables, tpm_available
 from .base_deployment import get_base_deployment, save_base_deployment, rerender_stored_base_deployment
 from bootstrap.base_deployment_manifest import MANIFEST_VARIABLES
 from db.repos.base_deployment import BaseDeploymentRepository
@@ -111,11 +111,14 @@ async def get_device_creation_readiness(
     functions_repo: PlatformFunctionsRepository = Depends(get_repository(PlatformFunctionsRepository)),
     _ = Depends(ABACAnyPermissionCheck(Platform.CONFIG_READ, Device.CREATE)),
 ):
-    missing = missing_required_variables(
-        await repo.get_template_variables(),
-        (await functions_repo.get_functions()).azure_iot_edge_enabled,
+    variables = await repo.get_template_variables()
+    functions = await functions_repo.get_functions()
+    missing = missing_required_variables(variables, functions.azure_iot_edge_enabled, functions.azure_dps_enabled)
+    return DeviceCreationReadiness(
+        ready=not missing,
+        missing=missing,
+        tpm_available=tpm_available(variables, functions.azure_iot_edge_enabled, functions.azure_dps_enabled),
     )
-    return DeviceCreationReadiness(ready=not missing, missing=missing)
 
 
 @platform_config.post("/test-device-config", response_model=TestDeviceConfigResponse)
@@ -124,9 +127,11 @@ async def test_device_config_route(
     functions_repo: PlatformFunctionsRepository = Depends(get_repository(PlatformFunctionsRepository)),
     _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
 ):
+    functions = await functions_repo.get_functions()
     return await test_device_config(
         await repo.get_template_variables(),
-        (await functions_repo.get_functions()).azure_iot_edge_enabled,
+        functions.azure_iot_edge_enabled,
+        functions.azure_dps_enabled,
     )
 
 

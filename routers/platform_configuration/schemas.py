@@ -40,6 +40,8 @@ class IoTHubInfo(BaseModel):
 class DeviceCreationReadiness(BaseModel):
     ready: bool
     missing: List[str]
+    # False until a DPS ID scope is configured; devices can then only use SAS.
+    tpm_available: bool
 
 
 # ---------- Base Deployment ----------
@@ -75,3 +77,4 @@ class BaseDeploymentResponse(BaseModel):
 class PlatformFunctions(BaseModel):
     network_scan_enabled: bool
     azure_iot_edge_enabled: bool
+    azure_dps_enabled: bool = True
