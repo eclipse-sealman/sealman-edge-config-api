@@ -14,13 +14,21 @@ from .schemas import (
     TemplateVariableListResponse,
     SetTemplateVariableRequest,
     TestDeviceConfigResponse,
+    ApplyTemplateVariablesResponse,
+    SemsComplianceResponse,
     IoTHubInfo,
     DeviceCreationReadiness,
     BaseDeploymentUpdate,
     BaseDeploymentResponse,
 )
 
-from .service import (get_available_templates, test_device_config, validate_template_variable)
+from .service import (
+    apply_platform_variables,
+    get_available_templates,
+    get_sems_compliance,
+    test_device_config,
+    validate_template_variable,
+)
 from .readiness import missing_required_variables, tpm_available
 from .base_deployment import get_base_deployment, save_base_deployment, rerender_stored_base_deployment
 from bootstrap.base_deployment_manifest import MANIFEST_VARIABLES
@@ -102,6 +110,23 @@ async def delete_template_variable(
         await rerender_stored_base_deployment(repo, base_deployment_repo)
     await SmartEMS.delete_variable_for_all_devices(name=name)
     return {"status": "deleted"}
+
+
+@platform_config.post("/device-template-variables/apply", response_model=ApplyTemplateVariablesResponse)
+async def apply_template_variables(
+    repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
+    functions_repo: PlatformFunctionsRepository = Depends(get_repository(PlatformFunctionsRepository)),
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
+):
+    functions = await functions_repo.get_functions()
+    return await apply_platform_variables(await repo.get_template_variables(), functions.azure_iot_edge_enabled)
+
+
+@platform_config.get("/sems-compliance", response_model=SemsComplianceResponse)
+async def get_sems_compliance_route(
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_READ, device_path=None)),
+):
+    return await get_sems_compliance()
 
 
 # Readable by device creators as well, so the create dialog can explain why creation is blocked.
