@@ -1,7 +1,7 @@
 import json
+import asyncio
 import logging
 import re
-import secrets
 from typing import Any, Dict, List
 from constants import (
     SEMS_URL,
@@ -10,12 +10,17 @@ from constants import (
     CONTAINER_REGISTRY_AUTHS_VARIABLE,
     STATIC_COMPOSE_FILES_VARIABLE,
     MAX_CONTAINER_REGISTRIES,
+    CONFIG_TEST_DEVICE_SERIAL,
+    CONFIG_TEST_DEVICE_NAME,
 )
 from exceptions import APIError
-from smart_ems import SmartEMS
+from smart_ems import SmartEMS, generate_resp_from_device_info
 from async_requests import post_async
 
 logger = logging.getLogger("EdgeConfigAPI")
+
+# Serializes checks so concurrent requests do not race on creating or editing the shared test device.
+_config_test_lock = asyncio.Lock()
 
 
 EDGE_ALLOWED_TYPES = [
@@ -93,39 +98,56 @@ async def get_available_templates(selected_names: List[str]):
         raise APIError(f"Failed to fetch templates from SEMS: {str(ex)}", 500)
 
 
-async def test_device_config(template_variables: Dict[str, str], azure_iot_edge_enabled: bool = True) -> Dict[str, Any]:
-    """Render the bootstrap config for a throwaway SEMS device using the given platform variables."""
-    serial = f"99{secrets.randbelow(10**10):010d}"
-    variables = {k: str(v) for k, v in template_variables.items() if v}
-    variables["azure_provisioning"] = "dps"
-    variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_iot_edge_enabled else "false"
-    sems_device_id = None
+async def _ensure_config_test_device(template: Dict[str, Any], variables: Dict[str, str]) -> Any:
+    """Return the id of the permanent SEMS-only test device, creating it or syncing its variables as needed."""
+    device = await SmartEMS.get_device_by_serial(CONFIG_TEST_DEVICE_SERIAL, require_template=False)
 
-    try:
-        template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
-        await SmartEMS.create_device({
-            "name": serial,
-            "serialNumber": serial,
-            "registrationId": serial,
-            "description": "Temporary device for platform config test",
+    if device is None:
+        created = await SmartEMS.create_device({
+            "name": CONFIG_TEST_DEVICE_NAME,
+            "serialNumber": CONFIG_TEST_DEVICE_SERIAL,
+            "registrationId": CONFIG_TEST_DEVICE_SERIAL,
+            "description": "Permanent device used only to check the platform config; not in IoT Hub or the DB.",
             "deviceType": str(template.get("deviceType", {}).get("id", 9)),
             "variables": [{"name": n, "variableValue": v} for n, v in variables.items()],
             "enabled": True,
             "staging": False,
             "template": template.get("id"),
         })
-        sems_device = await SmartEMS.get_device_by_serial(serial, require_template=False)
-        sems_device_id = sems_device["id"]
-        await SmartEMS.device_config_download(sems_device_id)
-        return {"valid": True, "message": "The device configuration could be generated successfully."}
-    except Exception as ex:
-        return {"valid": False, "message": str(ex)}
-    finally:
+        device_id = created.get("id") if isinstance(created, dict) else None
+        if device_id is None:
+            device = await SmartEMS.get_device_by_serial(CONFIG_TEST_DEVICE_SERIAL, require_template=False)
+            device_id = device["id"]
+        logger.info(f"Created SEMS config test device {CONFIG_TEST_DEVICE_SERIAL} (id={device_id})")
+        return device_id
+
+    current = {v["name"]: v["variableValue"] for v in device.get("variables", [])}
+    current_template_id = (device.get("template") or {}).get("id")
+    if current != variables or current_template_id != template.get("id"):
+        body = generate_resp_from_device_info(device)
+        body["variables"] = [{"name": n, "variableValue": v} for n, v in variables.items()]
+        body["template"] = template.get("id")
+        await SmartEMS.edit_device(device["id"], body)
+    return device["id"]
+
+
+async def test_device_config(
+    template_variables: Dict[str, str], azure_iot_edge_enabled: bool = True, azure_dps_enabled: bool = True
+) -> Dict[str, Any]:
+    """Render the bootstrap config on the permanent SEMS test device using the given platform variables."""
+    variables = {k: str(v) for k, v in template_variables.items() if v}
+    variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_iot_edge_enabled else "false"
+    if azure_iot_edge_enabled and azure_dps_enabled:
+        variables["azure_provisioning"] = "dps"
+    else:
+        variables["azure_provisioning"] = "manual"
+        variables["device_connection_string"] = "HostName=config-test;DeviceId=config-test;SharedAccessKey=dGVzdA=="
+
+    async with _config_test_lock:
         try:
-            if sems_device_id is None:
-                leftover = await SmartEMS.get_device_by_serial(serial, require_template=False)
-                sems_device_id = leftover["id"] if leftover else None
-            if sems_device_id is not None:
-                await SmartEMS.delete_device(sems_device_id)
-        except Exception as cleanup_error:
-            logger.warning(f"Could not delete test device {serial} from SEMS: {cleanup_error}")
+            template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
+            device_id = await _ensure_config_test_device(template, variables)
+            await SmartEMS.device_config_download(device_id)
+            return {"valid": True, "message": "The device configuration could be generated successfully."}
+        except Exception as ex:
+            return {"valid": False, "message": str(ex) or repr(ex)}

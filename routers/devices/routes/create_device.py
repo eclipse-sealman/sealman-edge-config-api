@@ -10,7 +10,7 @@ from smart_ems import generate_resp_from_device_info
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
 from constants import IOT_HUB_NAME, BOOTSTRAP_SEMS_TEMPLATE_NAME, AZURE_IOT_EDGE_ENABLED_VARIABLE
 from helper import encode_iothub_id, get_iothub_auth_headers
-from routers.platform_configuration.readiness import missing_required_variables
+from routers.platform_configuration.readiness import missing_required_variables, tpm_available
 
 logger = logging.getLogger("EdgeConfigAPI")
 
@@ -32,13 +32,20 @@ async def create_device(
     registration_id = (body.get("registrationId") or "").strip() if is_dps else ""
 
     # 1. PRE-CHECK
+    platform_variables = await template_repo.get_template_variables()
+    functions = await functions_repo.get_functions()
     missing = missing_required_variables(
-        await template_repo.get_template_variables(),
-        (await functions_repo.get_functions()).azure_iot_edge_enabled,
+        platform_variables, functions.azure_iot_edge_enabled, functions.azure_dps_enabled
     )
     if missing:
         raise APIError(
             f"The platform is not fully configured. Missing device settings: {', '.join(missing)}", 400
+        )
+    if is_dps and not tpm_available(platform_variables, functions.azure_iot_edge_enabled, functions.azure_dps_enabled):
+        raise APIError(
+            "TPM provisioning is not enabled: DPS must be enabled in the Azure IoT Edge settings with a DPS ID scope; "
+            "use auth type sas instead",
+            400,
         )
 
     if await repo.device_exists(device_id):
@@ -102,7 +109,7 @@ async def create_device(
         # The template renders the azure block only for "manual" or "dps".
         variables_to_set["azure_provisioning"] = "dps" if is_dps else "manual"
         # The IoT Hub device is created either way; this only controls whether the azure block is rendered.
-        azure_enabled = (await functions_repo.get_functions()).azure_iot_edge_enabled
+        azure_enabled = functions.azure_iot_edge_enabled
         variables_to_set[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_enabled else "false"
         if is_dps:
             variables_to_set.pop("device_connection_string", None)

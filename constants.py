@@ -98,6 +98,11 @@ AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
 CONTAINER_REGISTRY_AUTHS_VARIABLE = "container_registry_auths"
 STATIC_COMPOSE_FILES_VARIABLE = "static_compose_files"
 JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE})
+# Permanent SEMS-only device used to render the bootstrap config for the platform config check; digits only to satisfy DEVICE_SERIAL_NUMBER_PATTERN.
+CONFIG_TEST_DEVICE_SERIAL = "00000000"
+CONFIG_TEST_DEVICE_NAME = "platform-config-test"
+# SEMS device types that receive the platform-wide variables (matched case-insensitively by name).
+VARIABLE_DEVICE_TYPE_NAMES = ("Edge gateway", "Edge gateway with VPN Container Client", "qemu")
 MAX_CONTAINER_REGISTRIES = 4
 BOOTSTRAP_SEMS_HEALTH_TIMEOUT = int(os.getenv("BOOTSTRAP_SEMS_HEALTH_TIMEOUT", "120"))
 
