@@ -4,19 +4,6 @@ import base64
 
 load_dotenv()
 
-# Dependencies
-LAN_EDGE_TEMPLATE_VERSIONS = []
-LAN_EDGE_TEMPLATES = os.getenv("LAN_EDGE_TEMPLATES")
-if LAN_EDGE_TEMPLATES is not None:
-    lan_edge_templates = [t.strip() for t in LAN_EDGE_TEMPLATES.split(",")]
-    LAN_EDGE_TEMPLATE_VERSIONS.extend(lan_edge_templates)
-
-NAT_TEMPLATE_SUPPORT = []
-NAT_TEMPLATES = os.getenv("NAT_TEMPLATES")
-if NAT_TEMPLATES is not None:
-    nat_templates = [t.strip() for t in NAT_TEMPLATES.split(",")]
-    NAT_TEMPLATE_SUPPORT.extend(nat_templates)
-
 # AAD login URL
 AZURE_AD_INSTANCE = "https://login.microsoftonline.com/"
 
@@ -78,6 +65,9 @@ KEYCLOAK_CONFIDENTIAL_CLIENT_SECRET = os.getenv("KEYCLOAK_CONFIDENTIAL_CLIENT_SE
 
 PUBLIC_STORAGE_ACCOUNT_NAME = os.getenv("PUBLIC_STORAGE_ACCOUNT_NAME")
 INTERNAL_STORAGE_ACCOUNT_NAME = os.getenv("INTERNAL_STORAGE_ACCOUNT_NAME")
+# Optional module-configuration endpoints, e.g. Azurite. Other containers are unaffected.
+MODULE_CONFIG_STORAGE_URL = os.getenv("MODULE_CONFIG_STORAGE_URL")
+MODULE_CONFIG_DEVICE_STORAGE_URL = os.getenv("MODULE_CONFIG_DEVICE_STORAGE_URL")
 BLOB_SAS_TOKEN_MODULE_CONF = os.getenv("BLOB_SAS_TOKEN_MODULE_CONF")
 BLOB_SAS_TOKEN_MODULE_CONF_INTERNAL = os.getenv("BLOB_SAS_TOKEN_MODULE_CONF_INTERNAL")
 BLOB_SAS_TOKEN_SEMS_TEMPLATE = os.getenv("BLOB_SAS_TOKEN_SEMS_TEMPLATE")
@@ -102,9 +92,21 @@ BOOTSTRAP_SEMS_TEMPLATE_NAME = os.getenv(
     "BOOTSTRAP_SEMS_TEMPLATE_NAME", "sealman-template"
 )
 BOOTSTRAP_SEMS_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_DEVICE_TYPE", "Edge gateway")
+# SEMS device variable read by the bootstrap twig; "false" drops the azure block from the rendered config.
+AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
+# SEMS device variables holding JSON objects; sent with SEMS variable type jsonObject so the twig receives them as arrays.
+CONTAINER_REGISTRY_AUTHS_VARIABLE = "container_registry_auths"
+STATIC_COMPOSE_FILES_VARIABLE = "static_compose_files"
+JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE})
+# Permanent SEMS-only device used to render the bootstrap config for the platform config check; digits only to satisfy DEVICE_SERIAL_NUMBER_PATTERN.
+CONFIG_TEST_DEVICE_SERIAL = "00000000"
+CONFIG_TEST_DEVICE_NAME = "platform-config-test"
+# SEMS device types that receive the platform-wide variables (matched case-insensitively by name).
+VARIABLE_DEVICE_TYPE_NAMES = ("Edge gateway", "Edge gateway with VPN Container Client", "qemu")
+MAX_CONTAINER_REGISTRIES = 4
 BOOTSTRAP_SEMS_HEALTH_TIMEOUT = int(os.getenv("BOOTSTRAP_SEMS_HEALTH_TIMEOUT", "120"))
 
-# IoTHub Bootstrap — idempotent creation of the base automatic deployment
+# Identity of the base deployment manifest kept in the platform DB (not created in the IoT Hub)
 BOOTSTRAP_IOTHUB_DEPLOYMENT_NAME = os.getenv(
     "BOOTSTRAP_IOTHUB_DEPLOYMENT_NAME", "seal-base-deployment"
 )

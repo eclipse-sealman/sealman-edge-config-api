@@ -35,25 +35,32 @@ from routers.smart_ems.password_renewal_task_processor import (
     process_password_renewal_tasks,
 )
 from smart_ems import init_smart_ems
-from bootstrap import bootstrap_sems, bootstrap_iothub_base_deployment
+from bootstrap import bootstrap_sems
+from bootstrap.template_defaults import seed_sems_connection_defaults
 from authorization.sync_permissions import sync_permissions_to_db
 from helper import AuditTrail
 
 from routers.cmd_proxy.router import cmd_proxy
 from routers.general.router import general
 from routers.module_config.router import module_config
+from routers.module_config.templates_router import module_config_template_groups, module_config_templates, module_config_devices
 from routers.smart_ems.router import smart_ems
+from routers.password.router import password, is_password_path, prevent_password_caching
 from routers.network_discovery.router import network_discovery
 from routers.auth.router import auth
 from routers.lines.router import lines
 from routers.platform_configuration.router import platform_config
+from routers.branding.router import branding
+from routers.branding.public import public_app
 from routers.compose_deployments.router import compose_deployment, active_deployment
 from routers.devices.router import devices
 from routers.endpoint.router import endpoints
 from routers.service.router import services
+from routers.field_files.router import field_files
 from routers.device_type.router import device_types
 from routers.deployment_management.router import deployment_management
 from routers.deployment_management.dispatcher import process_deployment_dispatch_jobs
+from routers.ui_metrics.router import ui_metrics
 
 # logger config
 logger = logging.getLogger("EdgeConfigAPI")
@@ -96,6 +103,7 @@ async def lifespan(_: FastAPI):
     await loop.run_in_executor(None, run_migrations)
 
     await sync_permissions_to_db()
+    await seed_sems_connection_defaults()
 
     jwks_refresh_task = None
 
@@ -114,7 +122,6 @@ async def lifespan(_: FastAPI):
 
     if BOOTSTRAP_ENABLED:
         await bootstrap_sems()
-        await bootstrap_iothub_base_deployment()
 
     sems_token_refresh = asyncio.create_task(init_smart_ems())
 
@@ -203,11 +210,15 @@ async def add_path_to_audit_trail_log(request: Request, call_next):
         query_params = f"?{request.query_params}"
     await AuditTrail.log_route(f"{request.method} {request.url.path}{query_params}")
     response = await call_next(request)
+    if is_password_path(request.url.path):
+        prevent_password_caching(response)
     return response
 
 
 # mount statics
 app.mount("/static", StaticFiles(directory="static"), name="static")
+# Unauthenticated endpoints (no global auth dependency), e.g. GET /public/branding
+app.mount("/public", public_app, name="public")
 
 # attach default routers
 app.include_router(auth)
@@ -215,16 +226,23 @@ app.include_router(general)
 app.include_router(compose_deployment)
 app.include_router(endpoints)
 app.include_router(services)
+app.include_router(field_files)
 app.include_router(device_types)
 app.include_router(deployment_management)
 app.include_router(active_deployment)
 app.include_router(module_config)
+app.include_router(module_config_template_groups)
+app.include_router(module_config_templates)
+app.include_router(module_config_devices)
 app.include_router(smart_ems)
+app.include_router(password)
 app.include_router(cmd_proxy)
 app.include_router(network_discovery)
 app.include_router(lines)
 app.include_router(platform_config)
+app.include_router(branding)
 app.include_router(devices)
+app.include_router(ui_metrics)
 
 _register_extensions_router(app)
 
@@ -253,11 +271,11 @@ if ENABLE_DOCS:
 
 # exception handlers
 @app.exception_handler(APIError)
-async def handle_api_error(_: Request, ex: APIError):
+async def handle_api_error(request: Request, ex: APIError):
     logger.error(f"APIError: [{ex}]")
     return JSONResponse(
         status_code=ex.status_code,
-        content={"message": f"{ex.message}"},
+        content={"message": str(ex) if is_password_path(request.url.path) else f"{ex.message}"},
     )
 
 
@@ -281,7 +299,15 @@ async def handle_fast_api_req_validation_error(_: Request, ex: RequestValidation
 
 
 @app.exception_handler(Exception)
-async def handle(_: Request, ex):
+async def handle(request: Request, ex):
+    if is_password_path(request.url.path):
+        logger.error("Unhandled password operation failure (%s)", type(ex).__name__)
+        response = JSONResponse(
+            status_code=500,
+            content={"message": "Password operation failed; check server diagnostics."},
+        )
+        prevent_password_caching(response)
+        return response
     logger.error(f"Unhandled exception: [{ex}]")
     return JSONResponse(status_code=500, content={"message": str(ex)})
 

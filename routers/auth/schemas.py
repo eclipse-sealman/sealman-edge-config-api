@@ -9,6 +9,11 @@ class UserPermissions(BaseModel):
   permissions: List[str] = []
 
 
+class DeviceManagementPermissionsResponse(BaseModel):
+  can_create: bool
+  deletable_device_ids: List[str]
+
+
 class RoleCreateRequest(BaseModel):
     name: str
     description: str | None = None
@@ -87,8 +92,13 @@ class TeamListItemResponse(TeamSummaryResponse):
 
 
 class UserWithTeamsResponse(UserSummaryResponse):
+  admin_granted: bool = False
   last_active: datetime | None = None
   teams: List[TeamSummaryResponse] = []
+
+
+class UserAdminUpdateRequest(BaseModel):
+  is_admin: bool
 
 
 class TeamCreateRequest(BaseModel):

@@ -1,11 +1,17 @@
 import logging
 from typing import Any, Dict
-from fastapi import Depends
+from fastapi import Depends, HTTPException, status
 from authorization.abac_permission_check import ABACPermissionCheck, ABACMetadataPatchCheck
 from authorization.permission_types import Device, Platform
 from db.repos.device import DeviceRepository
+from db.repos.field_file import FieldFileRepository
 from db.session import get_repository
 from routers.base_api_router import BaseAPIRouter
+from routers.platform_configuration.network_scan_guard import (
+    NETWORK_DISCOVER_MODULE,
+    NETWORK_SCAN_DISABLED_DETAIL,
+    is_network_scan_enabled,
+)
 from routers.general.schemas import (
     DeploymentTag,
     DeviceMetadataResponse,
@@ -37,8 +43,11 @@ logger = logging.getLogger("EdgeConfigAPI")
 @general.patch("/{device}/metadata", response_model=DeviceMetadataResponse, tags=["General"])
 async def patch_device_metadata(device: str, metadata: Dict[str, Any],
                                 repo: DeviceRepository = Depends(get_repository(DeviceRepository)),
+                                files: FieldFileRepository = Depends(get_repository(FieldFileRepository)),
                                 _ = Depends(ABACMetadataPatchCheck(Device.METADATA_WRITE))):
     device_metadata = await _patch_device_metadata(device, metadata=metadata, repo=repo)
+    # A removed custom reference leaves its file without an owner.
+    await files.delete_orphans()
     return device_metadata
 
 @general.put("/{device}/deployment", response_model=DeploymentTag, tags=["General"])
@@ -52,7 +61,11 @@ async def put_deployment_tag(device: str, deployment: DeploymentTag,
 
 @general.post("/{device}/{module}/methods", response_model=DirectMethod[Any], tags=["General"])
 async def post_module_method(device: str, module: str, method_data: DeviceModuleMethodReq,
-                             auth_context = Depends(ABACPermissionCheck(Device.MODULE_EXECUTE_METHOD))):
+                             auth_context = Depends(ABACPermissionCheck(Device.MODULE_EXECUTE_METHOD)),
+                             network_scan_enabled: bool = Depends(is_network_scan_enabled)):
+    # The scanner module must not be reachable around the dedicated (guarded) network endpoints.
+    if module == NETWORK_DISCOVER_MODULE and not network_scan_enabled:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NETWORK_SCAN_DISABLED_DETAIL)
     return await _post_module_method(device, module, method_data, auth_context)
 
 

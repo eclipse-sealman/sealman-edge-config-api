@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query
 
-from auth import validate_jwt
+from auth import require_admin, validate_jwt
 from authorization.abac_permission_check import ABACPermissionCheck, evaluate_permission
 from authorization.permission_types import RESOURCE_TYPES, Device, Platform
 from db.repos.action import ActionRepository
@@ -12,12 +12,13 @@ from db.repos.scope import ScopeRepository
 from db.repos.team import TeamRepository
 from db.repos.user import UserRepository
 from exceptions import UserNotFound
-from routers.auth.routes import action, role, scope, team
+from routers.auth.routes import action, role, scope, team, user as user_routes
 from db.repos.role import RoleRepository
 from db.session import get_repository
 from routers.auth.schemas import (
     ActionResponse,
     CurrentUserResponse,
+    DeviceManagementPermissionsResponse,
     RoleCreateRequest,
     RoleDetailsResponse,
     RoleResponse,
@@ -35,6 +36,8 @@ from routers.auth.schemas import (
     UserListResponse,
     UserPermissions,
     UserTeamAssignmentsResponse,
+    UserAdminUpdateRequest,
+    UserWithTeamsResponse,
 )
 from routers.base_api_router import BaseAPIRouter
 
@@ -170,6 +173,17 @@ async def get_users(
     return await user_repo.list(is_new=is_new)
 
 
+@auth.put("/users/{user_id}/admin", response_model=UserWithTeamsResponse)
+async def put_user_admin(
+    user_id: str,
+    body: UserAdminUpdateRequest,
+    auth_context: dict = Depends(require_admin),
+    user_repo: UserRepository = Depends(get_repository(UserRepository)),
+):
+    acting_user_id = auth_context.get("oid") or auth_context.get("sub")
+    return await user_routes.set_user_admin(user_id, body, acting_user_id, user_repo)
+
+
 @auth.get("/scopes", response_model=ScopeListResponse)
 async def get_scopes(_ = Depends(ABACPermissionCheck(Platform.AUTHORIZATION_READ)),
                     scope_repo: ScopeRepository = Depends(get_repository(ScopeRepository))):
@@ -292,6 +306,42 @@ async def get_platform_permissions(
 
     return UserPermissions(
         permissions=permissions,
+    )
+
+
+@auth.get("/permissions/device-management", response_model=DeviceManagementPermissionsResponse)
+async def get_device_management_permissions(
+    auth_context: dict = Depends(validate_jwt),
+    user_repo: UserRepository = Depends(get_repository(UserRepository)),
+    device_repo: DeviceRepository = Depends(get_repository(DeviceRepository)),
+):
+    user_id = auth_context.get("oid") or auth_context.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=403, detail="User identifier missing from token")
+
+    user_data = await user_repo.get_teams_with_roles_and_scopes(user_id)
+    if user_data is None:
+        raise HTTPException(status_code=403, detail="User not found")
+
+    can_create = evaluate_permission(Device.CREATE, user_data)
+    deletable_device_ids = []
+    if evaluate_permission(Device.READ, user_data) and evaluate_permission(Device.DELETE, user_data):
+        devices = await device_repo.get_devices_metadata()
+        raw_devices = await device_repo.get_all_devices_raw()
+        raw_metadata_by_id = {device["device_id"]: device["device_data"] for device in raw_devices}
+        deletable_device_ids = [
+            device["device_id"]
+            for device in devices
+            if device["device_id"] in raw_metadata_by_id
+            and evaluate_permission(
+                Device.READ, user_data,
+                {key: entry.get("value") for key, entry in (device.get("device_metadata") or {}).items()},
+            )
+            and evaluate_permission(Device.DELETE, user_data, raw_metadata_by_id[device["device_id"]])
+        ]
+
+    return DeviceManagementPermissionsResponse(
+        can_create=can_create, deletable_device_ids=deletable_device_ids
     )
 
 

@@ -37,6 +37,11 @@ class DeviceRepository(ABC):
         pass
 
     @abstractmethod
+    async def get_effective_fields(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Field definitions that apply to the device (default type overlaid by its own), or None."""
+        pass
+
+    @abstractmethod
     async def update_device_metadata(
         self,
         device_id: str,
@@ -65,6 +70,15 @@ class DeviceRepository(ABC):
     ) -> bool:
         pass
 
+
+    @abstractmethod
+    async def prepare_device_metadata(
+        self,
+        metadata: Dict[str, Any],
+        type_id: str = "default",
+    ) -> Dict[str, Any]:
+        """Fill absent fields from type defaults, using the same values as creation."""
+        pass
 
     @abstractmethod
     async def create_device(

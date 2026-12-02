@@ -2,13 +2,14 @@ from typing import List, Optional, Never
 from fastapi import HTTPException, Depends, Query, APIRouter
 from pydantic import ValidationError as PydanticValidationError
 from exceptions import APIError
-from authorization.abac_permission_check import ABACPermissionCheck, ABACResolvedDeviceCheck
+from authorization.abac_permission_check import ABACAnyPermissionCheck, ABACPermissionCheck, ABACResolvedDeviceCheck
 from authorization.permission_types import Device, Platform
 from db.repos.device import DeviceRepository
 from db.repos.endpoint import EndpointRepository
+from db.repos.field_file import FieldFileRepository
 from db.session import get_repository
 from db.merge import patch_fields
-from routers.schemas import FieldDefinition
+from routers.schemas import FieldDefinition, dump_field_patch
 from routers.endpoint.schemas import (
     EndpointTypeResponse,
     EndpointCreate,
@@ -20,11 +21,8 @@ from routers.endpoint.schemas import (
 
 endpoints = APIRouter()
 
-# Types are platform configuration: reading them stays at `device.endpoint.read` (not
-# device-scoped, so the Settings page and every device view can load them), writing them needs
-# `platform.config.write`.
-_type_read = Depends(ABACPermissionCheck(Device.ENDPOINT_READ, device_path=None))
-_type_write = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None))
+_type_read = Depends(ABACAnyPermissionCheck(Platform.ASSET_CONFIG_READ, Device.ENDPOINT_READ))
+_type_write = Depends(ABACPermissionCheck(Platform.ASSET_CONFIG_WRITE, device_path=None))
 
 _device_read = Depends(ABACResolvedDeviceCheck(Device.ENDPOINT_READ, "device", "device_id"))
 _device_write = Depends(ABACResolvedDeviceCheck(Device.ENDPOINT_WRITE, "device", "device_id"))
@@ -106,10 +104,7 @@ async def update_endpoint_type(
     _auth=_type_write,
 ) -> EndpointTypeResponse:
     field_patch = (
-        {
-            k: v.model_dump(exclude_none=True) if v is not None else None
-            for k, v in body.fields.items()
-        }
+        {k: dump_field_patch(v) for k, v in body.fields.items()}
         if body.fields is not None
         else None
     )
@@ -120,7 +115,7 @@ async def update_endpoint_type(
                 raise HTTPException(
                     status_code=404, detail=f"EndpointType '{type_id}' not found"
                 )
-            merged_fields = patch_fields(current["fields"], field_patch)
+            merged_fields = patch_fields(current["fields"], field_patch, clear_defaults=True)
             for field_key, field_dict in merged_fields.items():
                 try:
                     FieldDefinition.model_validate(field_dict)
@@ -155,12 +150,14 @@ async def delete_endpoint_type(
     type_id: str,
     cascade: bool = False,
     repo: EndpointRepository = Depends(get_repository(EndpointRepository)),
+    files: FieldFileRepository = Depends(get_repository(FieldFileRepository)),
     _auth=_type_write,
 ) -> None:
     try:
         await repo.delete_endpoint_type(type_id, cascade=cascade)
     except APIError as exc:
         _handle_api_error(exc)
+    await files.delete_orphans()
 
 
 @endpoints.get(
@@ -235,6 +232,7 @@ async def update_endpoint(
     endpoint_id: str,
     body: EndpointUpdate,
     repo: EndpointRepository = Depends(get_repository(EndpointRepository)),
+    files: FieldFileRepository = Depends(get_repository(FieldFileRepository)),
     _auth=_endpoint_write,
 ) -> EndpointResponse:
     try:
@@ -251,6 +249,8 @@ async def update_endpoint(
         raise HTTPException(
             status_code=404, detail=f"Endpoint '{endpoint_id}' not found"
         )
+    # A removed custom reference leaves its file without an owner.
+    await files.delete_orphans()
     return EndpointResponse.model_validate(result)
 
 
@@ -263,6 +263,8 @@ async def update_endpoint(
 async def delete_endpoint(
     endpoint_id: str,
     repo: EndpointRepository = Depends(get_repository(EndpointRepository)),
+    files: FieldFileRepository = Depends(get_repository(FieldFileRepository)),
     _auth=_endpoint_write,
 ) -> None:
     await repo.delete_endpoint(endpoint_id=endpoint_id)
+    await files.delete_orphans()

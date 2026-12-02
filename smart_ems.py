@@ -4,13 +4,35 @@ import asyncio
 import re
 import datetime
 import yaml
-from constants import SEMS_URL, SEMS_USER, SEMS_PW, FIRMWARE_VERSION_PATTERN
+from constants import (
+    SEMS_URL, SEMS_USER, SEMS_PW, FIRMWARE_VERSION_PATTERN, JSON_OBJECT_TEMPLATE_VARIABLES, VARIABLE_DEVICE_TYPE_NAMES,
+    BOOTSTRAP_SEMS_TEMPLATE_NAME,
+)
 from async_requests import post_async, get_async, delete_async
 from exceptions import SEMSError, SEMSFirmwareError
 from helper import validate_and_extract_serial_number
 
+
+def _with_variable_types(body: dict) -> dict:
+    """SEMS resets the type of variables sent without one to string, which breaks jsonObject variables."""
+    variables = body.get("variables")
+    if not variables:
+        return body
+    typed = [
+        {**var, "variableType": "jsonObject"} if var.get("name") in JSON_OBJECT_TEMPLATE_VARIABLES else var
+        for var in variables
+    ]
+    return {**body, "variables": typed}
+
+
+def has_platform_template(device: dict) -> bool:
+    """Only devices using the platform template may receive the global platform variables."""
+    return (device.get("template") or {}).get("representation") == BOOTSTRAP_SEMS_TEMPLATE_NAME
+
+
 SEMS_ERROR_MESSAGE = "Error during SmartEMS communication"
 DEVICE_NOT_FOUND_MESSAGE = "Device not found"
+BATCH_VARIABLE_CHUNK_SIZE = 500
 
 async def init_smart_ems():
     while True:
@@ -165,6 +187,27 @@ class SmartEMS:
         return None
 
     @classmethod
+    async def get_variable_device_type_ids(cls) -> list:
+        """Resolve the ids of the device types that receive platform-wide variables."""
+        uri = f"{SEMS_URL}/web/api/devicetype/list"
+        device_types = await cls.get_paginated_results(uri, {"sorting": [], "filters": {}}, 300)
+        by_name = {str(t.get("name", "")).lower(): t["id"] for t in device_types if t.get("id") is not None}
+
+        ids = []
+        for name in VARIABLE_DEVICE_TYPE_NAMES:
+            device_type_id = by_name.get(name.lower())
+            if device_type_id is None:
+                cls._log.warning(f"Device type '{name}' not found in SEMS, skipping it for variable updates")
+            else:
+                ids.append(device_type_id)
+        if not ids:
+            raise SEMSError(
+                f"None of the device types {list(VARIABLE_DEVICE_TYPE_NAMES)} exist in SEMS",
+                status_code=500,
+            )
+        return ids
+
+    @classmethod
     async def get_device_list(cls):
         uri = f"{SEMS_URL}/web/api/device/list"
         cls._log.info(f"get_device_list uri: {uri}")
@@ -174,12 +217,29 @@ class SmartEMS:
                 "deviceType": {
                     "filterBy": "deviceType",
                     "filterType": "equalMultiple",
-                    "filterValue": [8, 9, 10],
+                    "filterValue": await cls.get_variable_device_type_ids(),
                 }
             },
         }
         devices = await cls.get_paginated_results(uri, request_body, 300)
         return devices
+
+    @classmethod
+    async def get_all_devices(cls):
+        """All devices in SEMS regardless of their device type."""
+        uri = f"{SEMS_URL}/web/api/device/list"
+        request_body = {"sorting": [{"field": "id", "direction": "asc"}], "filters": {}}
+        return await cls.get_paginated_results(uri, request_body, 300)
+
+    @classmethod
+    async def get_platform_template_device_ids(cls) -> list:
+        devices = await cls.get_device_list()
+        skipped = [d for d in devices if d.get("id") and not has_platform_template(d)]
+        if skipped:
+            cls._log.info(
+                f"Skipping {len(skipped)} devices without template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' for variable updates"
+            )
+        return [d["id"] for d in devices if d.get("id") and has_platform_template(d)]
 
     @classmethod
     async def get_paginated_results(
@@ -453,6 +513,7 @@ class SmartEMS:
     async def edit_device(cls, edge_gateway_id: str, body: dict):
         resp = {}
         uri = f"{SEMS_URL}/web/api/device/{edge_gateway_id}"
+        body = _with_variable_types(body)
         await asyncio.gather(
             post_async(
                 uri, resp, _json=body, headers={"Authorization": f"Bearer {cls._token}"}
@@ -473,6 +534,7 @@ class SmartEMS:
         resp = {}
     
         uri = f"{SEMS_URL}/web/api/device/create"
+        payload = _with_variable_types(payload)
     
         await asyncio.gather(
             post_async(
@@ -748,6 +810,10 @@ class SmartEMS:
         if resp[uri].status_code == 200:
             return resp[uri].json()
         else:
+            cls._log.warning(
+                "SEMS password renewal request rejected (HTTP %s)",
+                resp[uri].status_code,
+            )
             raise SEMSError(
                 f"error forcing renewal of secret <{secret_id}>",
                 status_code=resp[uri].status_code,
@@ -807,46 +873,85 @@ class SmartEMS:
         value: str,
     ):
         """
-        Set a variable for ALL devices using SEMS batch endpoint.
-        This overwrites the variable for every device.
+        Set a variable for all devices using the platform template via the SEMS batch endpoint.
+        This overwrites the variable on every such device.
         """
+        return await cls.apply_variables_to_platform_devices({name: value})
 
-        devices = await cls.get_device_list()
-        device_ids = [d["id"] for d in devices if d.get("id")]
+    @classmethod
+    async def delete_variable_for_all_devices(cls, name: str):
+        """Remove a variable from all devices using the platform template via the SEMS batch endpoint."""
+        return await cls.apply_variables_to_platform_devices({}, delete=[name])
 
+    @classmethod
+    async def apply_variables_to_platform_devices(cls, variables: dict, delete: list | None = None) -> int:
+        """Set and delete variables on all platform-template devices; returns the number of devices targeted."""
+        device_ids = await cls.get_platform_template_device_ids()
         if not device_ids:
-            cls._log.warning("No devices found for batch variable assignment")
-            return False
+            cls._log.warning(f"No devices with template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' found for batch variable update")
+            return 0
 
-        uri = f"{SEMS_URL}/web/api/device/batch/variable/add"
-
-        body = {
-            "sorting": [{"field": "id", "direction": "asc"}],
-            "ids": device_ids,
-            "name": name,
-            "variableValue": value,
-        }
-
-        resp = {}
-        await asyncio.gather(
-            post_async(
-                uri,
-                resp,
-                _json=body,
-                headers={"Authorization": f"Bearer {cls._token}"},
-                timeout=30,
-            )
+        for name, value in variables.items():
+            extra = {"variableValue": value}
+            if name in JSON_OBJECT_TEMPLATE_VARIABLES:
+                extra["variableType"] = "jsonObject"
+            await cls._batch_variable_call("add", name, device_ids, extra)
+        for name in delete or []:
+            await cls._batch_variable_call("delete", name, device_ids)
+        cls._log.info(
+            f"Applied {len(variables)} and deleted {len(delete or [])} variables on {len(device_ids)} devices"
         )
-        
-        if resp[uri].status_code in [200, 204]:
-            cls._log.info(
-                f"Successfully set variable '{name}' for {len(device_ids)} devices"
-            )
-            return True
-        else:
+        return len(device_ids)
+
+    @classmethod
+    async def _batch_variable_call(
+        cls, action: str, name: str, device_ids: list, extra: dict | None = None
+    ) -> None:
+        """Run a SEMS batch variable action in chunks and raise if any device reports an error."""
+        uri = f"{SEMS_URL}/web/api/device/batch/variable/{action}"
+        headers = {"Authorization": f"Bearer {cls._token}"}
+        failed = []
+        not_applied = 0
+
+        for start in range(0, len(device_ids), BATCH_VARIABLE_CHUNK_SIZE):
+            chunk = device_ids[start:start + BATCH_VARIABLE_CHUNK_SIZE]
+            body = {
+                "sorting": [{"field": "id", "direction": "asc"}],
+                "ids": chunk,
+                "name": name,
+                **(extra or {}),
+            }
+            resp = {}
+            await post_async(uri, resp, _json=body, headers=headers, timeout=30)
+            response = resp[uri]
+
+            if response.status_code not in (200, 204):
+                # 409 means SEMS executed the request only partially.
+                raise SEMSError(
+                    f"{SEMS_ERROR_MESSAGE}: batch variable {action} of '{name}' failed "
+                    f"(HTTP {response.status_code}) after {start} of {len(device_ids)} devices: "
+                    f"{response.text[:500]}",
+                    status_code=response.status_code,
+                )
+
+            try:
+                results = response.json() if response.content else []
+            except ValueError:
+                results = []
+            for result in results if isinstance(results, list) else []:
+                status = result.get("status")
+                if status == "error":
+                    failed.append(f"{result.get('representation') or result.get('id')}: {result.get('messages')}")
+                elif status in ("skipped", "warning"):
+                    not_applied += 1
+
+        if not_applied:
+            cls._log.warning(f"Batch variable {action} of '{name}': {not_applied} devices reported skipped/warning")
+        if failed:
             raise SEMSError(
-                f"{SEMS_ERROR_MESSAGE}: batch variable set failed",
-                status_code=resp[uri].status_code,
+                f"{SEMS_ERROR_MESSAGE}: batch variable {action} of '{name}' failed for "
+                f"{len(failed)} of {len(device_ids)} devices, e.g. {'; '.join(failed[:5])}",
+                status_code=502,
             )
 
 

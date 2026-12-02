@@ -10,6 +10,8 @@ class User(Base):
     id = Column(Text, primary_key=True)
     preferred_username = Column(Text, nullable=False)
     is_admin = Column(Boolean, nullable=False, default=False)
+    # Granted by an admin in the app; is_admin is otherwise re-derived from the token on every request.
+    admin_granted = Column(Boolean, nullable=False, default=False, server_default="false")
     is_new = Column(Boolean, nullable=False, default=True)
     last_active = Column(DateTime(timezone=True), nullable=True)
 
