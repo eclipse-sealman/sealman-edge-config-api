@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query
 
-from auth import validate_jwt
+from auth import require_admin, validate_jwt
 from authorization.abac_permission_check import ABACPermissionCheck, evaluate_permission
 from authorization.permission_types import RESOURCE_TYPES, Device, Platform
 from db.repos.action import ActionRepository
@@ -12,7 +12,7 @@ from db.repos.scope import ScopeRepository
 from db.repos.team import TeamRepository
 from db.repos.user import UserRepository
 from exceptions import UserNotFound
-from routers.auth.routes import action, role, scope, team
+from routers.auth.routes import action, role, scope, team, user as user_routes
 from db.repos.role import RoleRepository
 from db.session import get_repository
 from routers.auth.schemas import (
@@ -36,6 +36,8 @@ from routers.auth.schemas import (
     UserListResponse,
     UserPermissions,
     UserTeamAssignmentsResponse,
+    UserAdminUpdateRequest,
+    UserWithTeamsResponse,
 )
 from routers.base_api_router import BaseAPIRouter
 
@@ -169,6 +171,17 @@ async def get_users(
     user_repo: UserRepository = Depends(get_repository(UserRepository)),
 ):
     return await user_repo.list(is_new=is_new)
+
+
+@auth.put("/users/{user_id}/admin", response_model=UserWithTeamsResponse)
+async def put_user_admin(
+    user_id: str,
+    body: UserAdminUpdateRequest,
+    auth_context: dict = Depends(require_admin),
+    user_repo: UserRepository = Depends(get_repository(UserRepository)),
+):
+    acting_user_id = auth_context.get("oid") or auth_context.get("sub")
+    return await user_routes.set_user_admin(user_id, body, acting_user_id, user_repo)
 
 
 @auth.get("/scopes", response_model=ScopeListResponse)

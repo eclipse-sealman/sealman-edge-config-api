@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, List, Optional, cast
 
-from sqlalchemy import case, delete, func, literal, select
+from sqlalchemy import case, delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -21,6 +21,7 @@ class UserMapper:
             "id": cast(str, user.id),
             "preferred_username": cast(str, user.preferred_username),
             "is_admin": cast(bool, user.is_admin),
+            "admin_granted": cast(bool, user.admin_granted),
             "is_new": cast(bool, user.is_new),
             "last_active": cast(Optional[datetime], user.last_active),
         }
@@ -111,6 +112,20 @@ class SQLAlchemyUserRepository(UserRepository):
         await self._session.refresh(user)
         return UserMapper.to_dict(user, include_teams=False)
 
+    async def set_admin_granted(self, user_id: str, granted: bool) -> Optional[dict[str, Any]]:
+        user = await self._session.get(User, user_id)
+        if user is None:
+            return None
+
+        setattr(user, "admin_granted", granted)
+        setattr(user, "is_admin", granted)
+        if granted:
+            setattr(user, "is_new", False)
+
+        await self._session.commit()
+        await self._session.refresh(user)
+        return UserMapper.to_dict(user, include_teams=False)
+
     async def delete(self, user_id: str) -> bool:
         result = await self._session.execute(delete(User).where(User.id == user_id))
         await self._session.commit()
@@ -134,9 +149,9 @@ class SQLAlchemyUserRepository(UserRepository):
             .on_conflict_do_update(
                 index_elements=["id"],
                 set_=dict(
-                    is_admin=is_admin,
+                    is_admin=or_(literal(is_admin), User.admin_granted),
                     is_new=case(
-                        (literal(is_admin), False),
+                        (or_(literal(is_admin), User.admin_granted), False),
                         else_=User.is_new,
                     ),
                     last_active=func.now(),
