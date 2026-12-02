@@ -14,7 +14,7 @@ from constants import (
     CONFIG_TEST_DEVICE_NAME,
 )
 from exceptions import APIError
-from smart_ems import SmartEMS, generate_resp_from_device_info
+from smart_ems import SmartEMS, generate_resp_from_device_info, has_platform_template
 from async_requests import post_async
 
 logger = logging.getLogger("EdgeConfigAPI")
@@ -151,3 +151,32 @@ async def test_device_config(
             return {"valid": True, "message": "The device configuration could be generated successfully."}
         except Exception as ex:
             return {"valid": False, "message": str(ex) or repr(ex)}
+
+
+async def apply_platform_variables(template_variables: Dict[str, str], azure_iot_edge_enabled: bool) -> Dict[str, int]:
+    """Write every global platform variable to all devices using the platform template."""
+    variables = {name: str(value) for name, value in template_variables.items() if value}
+    variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_iot_edge_enabled else "false"
+    # SEMS rejects blank values; blank globals are removed so the twig default applies.
+    blank = [name for name, value in template_variables.items() if not value]
+    devices = await SmartEMS.apply_variables_to_platform_devices(variables, delete=blank)
+    return {"devices": devices, "variables": len(variables) + len(blank)}
+
+
+async def get_sems_compliance() -> Dict[str, Any]:
+    devices = [d for d in await SmartEMS.get_all_devices() if d.get("serialNumber") != CONFIG_TEST_DEVICE_SERIAL]
+    by_type: Dict[str, Dict[str, Any]] = {}
+    for device in devices:
+        name = (device.get("deviceType") or {}).get("name") or "Unknown"
+        entry = by_type.setdefault(name, {"name": name, "total": 0, "with_template": 0, "without_template": 0})
+        entry["total"] += 1
+        entry["with_template" if has_platform_template(device) else "without_template"] += 1
+
+    with_template = sum(t["with_template"] for t in by_type.values())
+    return {
+        "template_name": BOOTSTRAP_SEMS_TEMPLATE_NAME,
+        "total": len(devices),
+        "with_template": with_template,
+        "without_template": len(devices) - with_template,
+        "device_types": sorted(by_type.values(), key=lambda t: (-t["total"], t["name"])),
+    }

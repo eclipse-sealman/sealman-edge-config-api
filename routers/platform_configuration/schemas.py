@@ -33,6 +33,26 @@ class TestDeviceConfigResponse(BaseModel):
     message: str
 
 
+class ApplyTemplateVariablesResponse(BaseModel):
+    devices: int
+    variables: int
+
+
+class SemsComplianceDeviceType(BaseModel):
+    name: str
+    total: int
+    with_template: int
+    without_template: int
+
+
+class SemsComplianceResponse(BaseModel):
+    template_name: str
+    total: int
+    with_template: int
+    without_template: int
+    device_types: List[SemsComplianceDeviceType]
+
+
 class IoTHubInfo(BaseModel):
     hostname: Optional[str] = None
 

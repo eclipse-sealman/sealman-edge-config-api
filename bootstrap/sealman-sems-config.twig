@@ -582,6 +582,7 @@
         "url": "{{ sems_device_url | default('sems.localhost') }}",
         "pollingInterval": {{ sems_polling_interval | default('600') }},
         "edgegatewayvcc": {{ sems_edgegatewayvcc | default('false') }},
+        "skip_ssl_verification": {{ sems_skip_ssl_verification | default('false') }},
         "certificate": "{{ sems_certificate | default('') }}"
     }
 }

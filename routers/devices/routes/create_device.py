@@ -103,31 +103,29 @@ async def create_device(
             connection_string = f"HostName={IOT_HUB_NAME};DeviceId={device_id};SharedAccessKey={primary_key}"
 
         # 5. REGISTER IN SEMS
-        # Start with infrastructure constants from env.
-        variables_to_set = dict(await template_repo.get_template_variables())
-        # Add per-device variables (user input + derived).
+        # Global platform variables, assigned to every created device.
+        global_variables = dict(await template_repo.get_template_variables())
+        global_variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if functions.azure_iot_edge_enabled else "false"
+        # Per-device variables (user input + derived).
         # The template renders the azure block only for "manual" or "dps".
-        variables_to_set["azure_provisioning"] = "dps" if is_dps else "manual"
-        # The IoT Hub device is created either way; this only controls whether the azure block is rendered.
-        azure_enabled = functions.azure_iot_edge_enabled
-        variables_to_set[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_enabled else "false"
+        device_variables = {"azure_provisioning": "dps" if is_dps else "manual"}
+        if not is_dps:
+            device_variables["device_connection_string"] = connection_string
+
+        template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
+        template_id = template.get("id")
+        if template_id is None:
+            raise APIError(f"SEMS template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' not found", 500)
+        logger.info(f"Found template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' with id: {template_id}")
+
+        # The device always gets the platform template, so it always receives the global variables.
+        variables_to_set = dict(global_variables)
         if is_dps:
             variables_to_set.pop("device_connection_string", None)
-        else:
-            variables_to_set["device_connection_string"] = connection_string
+        variables_to_set.update(device_variables)
 
         # Remove empty values before sending to SEMS.
         variables_to_set = {k: str(v) for k, v in variables_to_set.items() if v}
-
-        template = None
-        template_id = None
-        try:
-            template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
-            template_id = template.get("id")
-            logger.info(f"Found template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' with id: {template_id}")
-        except Exception as e:
-            logger.error(f"Could not fetch template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}': {e}")
-            # template_id = None
 
         if sems_device:
             clean_body = generate_resp_from_device_info(sems_device)
@@ -151,6 +149,8 @@ async def create_device(
             ]
             if registration_id:
                 clean_body["registrationId"] = registration_id
+            clean_body["template"] = template_id
+            clean_body["enabled"] = True
             await SmartEMS.edit_device(sems_device["id"], clean_body)
 
         else:
@@ -163,7 +163,7 @@ async def create_device(
                 "endorsementKey": body.get("endorsementKey"),
                 "hardwareVersion": body.get("hardwareVersion"),
                 "description": body.get("description", ""),
-                "deviceType": str(template.get("deviceType", {}).get("id", 9)) if template else body.get("deviceType", "9"),
+                "deviceType": str(template.get("deviceType", {}).get("id", 9)),
                 "variables": [
                     {"name": name, "variableValue": value}
                     for name, value in variables_to_set.items()

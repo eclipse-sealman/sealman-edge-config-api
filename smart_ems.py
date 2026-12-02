@@ -6,6 +6,7 @@ import datetime
 import yaml
 from constants import (
     SEMS_URL, SEMS_USER, SEMS_PW, FIRMWARE_VERSION_PATTERN, JSON_OBJECT_TEMPLATE_VARIABLES, VARIABLE_DEVICE_TYPE_NAMES,
+    BOOTSTRAP_SEMS_TEMPLATE_NAME,
 )
 from async_requests import post_async, get_async, delete_async
 from exceptions import SEMSError, SEMSFirmwareError
@@ -22,6 +23,12 @@ def _with_variable_types(body: dict) -> dict:
         for var in variables
     ]
     return {**body, "variables": typed}
+
+
+def has_platform_template(device: dict) -> bool:
+    """Only devices using the platform template may receive the global platform variables."""
+    return (device.get("template") or {}).get("representation") == BOOTSTRAP_SEMS_TEMPLATE_NAME
+
 
 SEMS_ERROR_MESSAGE = "Error during SmartEMS communication"
 DEVICE_NOT_FOUND_MESSAGE = "Device not found"
@@ -216,6 +223,23 @@ class SmartEMS:
         }
         devices = await cls.get_paginated_results(uri, request_body, 300)
         return devices
+
+    @classmethod
+    async def get_all_devices(cls):
+        """All devices in SEMS regardless of their device type."""
+        uri = f"{SEMS_URL}/web/api/device/list"
+        request_body = {"sorting": [{"field": "id", "direction": "asc"}], "filters": {}}
+        return await cls.get_paginated_results(uri, request_body, 300)
+
+    @classmethod
+    async def get_platform_template_device_ids(cls) -> list:
+        devices = await cls.get_device_list()
+        skipped = [d for d in devices if d.get("id") and not has_platform_template(d)]
+        if skipped:
+            cls._log.info(
+                f"Skipping {len(skipped)} devices without template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' for variable updates"
+            )
+        return [d["id"] for d in devices if d.get("id") and has_platform_template(d)]
 
     @classmethod
     async def get_paginated_results(
@@ -849,39 +873,35 @@ class SmartEMS:
         value: str,
     ):
         """
-        Set a variable for ALL devices using SEMS batch endpoint.
-        This overwrites the variable for every device.
+        Set a variable for all devices using the platform template via the SEMS batch endpoint.
+        This overwrites the variable on every such device.
         """
-
-        devices = await cls.get_device_list()
-        device_ids = [d["id"] for d in devices if d.get("id")]
-
-        if not device_ids:
-            cls._log.warning("No devices found for batch variable assignment")
-            return False
-
-        extra = {"variableValue": value}
-        if name in JSON_OBJECT_TEMPLATE_VARIABLES:
-            extra["variableType"] = "jsonObject"
-
-        await cls._batch_variable_call("add", name, device_ids, extra)
-        cls._log.info(f"Successfully set variable '{name}' for {len(device_ids)} devices")
-        return True
+        return await cls.apply_variables_to_platform_devices({name: value})
 
     @classmethod
     async def delete_variable_for_all_devices(cls, name: str):
-        """Remove a variable from ALL devices using SEMS batch endpoint."""
+        """Remove a variable from all devices using the platform template via the SEMS batch endpoint."""
+        return await cls.apply_variables_to_platform_devices({}, delete=[name])
 
-        devices = await cls.get_device_list()
-        device_ids = [d["id"] for d in devices if d.get("id")]
-
+    @classmethod
+    async def apply_variables_to_platform_devices(cls, variables: dict, delete: list | None = None) -> int:
+        """Set and delete variables on all platform-template devices; returns the number of devices targeted."""
+        device_ids = await cls.get_platform_template_device_ids()
         if not device_ids:
-            cls._log.warning("No devices found for batch variable deletion")
-            return False
+            cls._log.warning(f"No devices with template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' found for batch variable update")
+            return 0
 
-        await cls._batch_variable_call("delete", name, device_ids)
-        cls._log.info(f"Successfully deleted variable '{name}' from {len(device_ids)} devices")
-        return True
+        for name, value in variables.items():
+            extra = {"variableValue": value}
+            if name in JSON_OBJECT_TEMPLATE_VARIABLES:
+                extra["variableType"] = "jsonObject"
+            await cls._batch_variable_call("add", name, device_ids, extra)
+        for name in delete or []:
+            await cls._batch_variable_call("delete", name, device_ids)
+        cls._log.info(
+            f"Applied {len(variables)} and deleted {len(delete or [])} variables on {len(device_ids)} devices"
+        )
+        return len(device_ids)
 
     @classmethod
     async def _batch_variable_call(
