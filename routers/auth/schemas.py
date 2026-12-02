@@ -92,8 +92,13 @@ class TeamListItemResponse(TeamSummaryResponse):
 
 
 class UserWithTeamsResponse(UserSummaryResponse):
+  admin_granted: bool = False
   last_active: datetime | None = None
   teams: List[TeamSummaryResponse] = []
+
+
+class UserAdminUpdateRequest(BaseModel):
+  is_admin: bool
 
 
 class TeamCreateRequest(BaseModel):
