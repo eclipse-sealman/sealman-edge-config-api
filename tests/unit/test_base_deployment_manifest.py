@@ -109,6 +109,14 @@ def test_edge_hub_env_replaces_the_template_env():
     assert hub["settings"]["image"]
 
 
+def test_edge_hub_image_follows_the_platform_variable():
+    custom = render_settings({**VARIABLES, "edge_hub_image": "reg.example.com/hub:7"})
+    assert _desired(render_manifest([_module()], custom))["systemModules"]["edgeHub"]["settings"]["image"] == "reg.example.com/hub:7"
+
+    default = render_settings(VARIABLES)
+    assert "azureiotedge-hub" in _desired(render_manifest([_module()], default))["systemModules"]["edgeHub"]["settings"]["image"]
+
+
 def test_edge_hub_env_names_must_not_be_empty():
     with pytest.raises(BaseDeploymentError):
         render_manifest([_module()], render_settings(VARIABLES), {" ": "x"})

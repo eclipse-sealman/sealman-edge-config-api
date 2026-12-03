@@ -24,12 +24,13 @@ MODULE_STATUSES = ("running", "stopped")
 MODULE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED_MODULE_NAMES = frozenset({"edgeagent", "edgehub"})
 
-# Template variables whose change alters the rendered manifest (registry credentials, agent image).
+# Template variables whose change alters the rendered manifest (registry credentials, agent and hub image).
 MANIFEST_VARIABLES = frozenset({
     "iotedge_registry_url",
     "iotedge_registry_username",
     "iotedge_registry_password",
     "edge_agent_image",
+    "edge_hub_image",
 })
 
 
@@ -47,7 +48,7 @@ def render_settings(variables: Dict[str, str]) -> Dict[str, Any]:
         "container_registry_username": variables.get("iotedge_registry_username") or CONTAINER_REGISTRY_USERNAME,
         "container_registry_password": variables.get("iotedge_registry_password") or CONTAINER_REGISTRY_PASSWORD,
         "edge_agent_image": variables.get("edge_agent_image") or EDGE_AGENT_IMAGE or "mcr.microsoft.com/azureiotedge-agent:1.4",
-        "edge_hub_image": EDGE_HUB_IMAGE or "mcr.microsoft.com/azureiotedge-hub:1.4",
+        "edge_hub_image": variables.get("edge_hub_image") or EDGE_HUB_IMAGE or "mcr.microsoft.com/azureiotedge-hub:1.4",
     }
 
 
