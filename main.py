@@ -28,7 +28,7 @@ from db.repos.device import DeviceRepository
 from exceptions import APIError
 from db.session import AsyncSessionLocal, get_repository
 from db.migration import run_migrations
-from extensions import hydrate_all_routes, setup_extensions, start_side_apps
+from extensions import hydrate_all_routes, setup_extensions, start_asset_session_cleanup, start_side_apps
 from periodic_task import create_periodic_task
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
 from routers.smart_ems.password_renewal_task_processor import (
@@ -94,7 +94,7 @@ async def _start_extensions() -> list[asyncio.Task]:
     if not EXTENSIONS_ENABLED:
         return []
     await hydrate_all_routes()
-    return start_side_apps()
+    return start_side_apps() + start_asset_session_cleanup()
 
 
 @asynccontextmanager
@@ -212,6 +212,9 @@ async def add_path_to_audit_trail_log(request: Request, call_next):
     response = await call_next(request)
     if is_password_path(request.url.path):
         prevent_password_caching(response)
+    if request.scope["path"].startswith("/ext-ui") and "cache-control" not in response.headers:
+        # Paths the mounted asset app never matches (e.g. control characters) are answered by this app.
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 

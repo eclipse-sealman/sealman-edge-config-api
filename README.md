@@ -192,8 +192,9 @@ revoke route remains supported. Revoked credentials are rejected immediately.
 History is removed with its owning device or extension.
 
 Set `EXTENSIONS_ENABLED=false` to disable extensions completely. The
-`/extensions` management API is not registered, persisted routes and fetched schemas
-are not hydrated/refreshed, and the internal side app is not started. Persisted data is
+`/extensions` management API and the `/ext-ui` asset application are not registered,
+persisted routes and fetched schemas are not hydrated/refreshed, asset sessions are not
+issued or cleaned up, and the internal side app is not started. Persisted data is
 left untouched and becomes active again when the subsystem is re-enabled.
 
 The loopback default only serves callers in the same network namespace. A container
@@ -209,6 +210,58 @@ effect in the process that handled the request (others catch up on restart), and
 one process can bind the internal port. Do not use `--workers`/`WEB_CONCURRENCY` > 1 or
 multiple replicas.
 
+
+## Extension UI assets (`/ext-ui`)
+
+Extension UIs (Module Federation bundles) are delivered through this API, never directly from the
+extension. One generic rule on the **app host** sends `/ext-ui/` (no per-extension route, no prefix
+stripping) to the API; a dedicated mounted application, with its own authentication, serves it:
+
+| Method | Path | Authentication | Result |
+|---|---|---|---|
+| `POST` | `/ext-ui/_session` | bearer JWT + an `Origin` listed in `CORS_ALLOWED_ORIGINS` | creates or renews the asset session, `Set-Cookie`, metadata only in the body |
+| `DELETE` | `/ext-ui/_session` | session cookie + allowed `Origin` | revokes the session, expires the cookie (idempotent) |
+| `GET`, `HEAD` | `/ext-ui/{name}/{path}` | session cookie | authorizes and streams one file from the extension's UI upstream |
+
+- **Session.** A random secret in a `Secure`, `HttpOnly`, `SameSite=Lax`, host-only, `Path=/ext-ui/` cookie
+  (`sealman_ext_assets`). Only its SHA-256 hash is stored (`extension_asset_sessions`, with user, issuer and
+  expiry). No JWT, refresh token or permission snapshot is stored. Lifetime: `EXTENSIONS_ASSET_SESSION_TTL_SECONDS`
+  (default 600), never beyond the creating JWT. Renewing keeps the cookie value; a revoked session is terminal;
+  another identity presenting the cookie gets a new session and the old one is revoked. Expired and revoked rows
+  are removed by a periodic cleanup, but expiry is enforced on every request regardless.
+- **Every request** re-checks the user, session expiry/revocation, token issuer, extension enabled and
+  the bundle permission (`required_action` of the `ui` upstream; none = any signed-in user, evaluated without a device like UI
+  discovery). It does not use the in-memory route table or the last health result. Ordinary API routes ignore the cookie.
+  Asset reads also reject browser requests whose `Sec-Fetch-Site` is `cross-site` or `same-site` (403); `same-origin`,
+  `none` and requests without the header are accepted. Session creation and revocation additionally require an allowed `Origin`.
+- **Proxy.** The upstream comes only from the stored upstream of type `ui` (within
+  `EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST`, base URL without a path; columns `entry`, `remote_name`, `required_action` on
+  `extension_upstreams`). A permission-gated UI answers `404`, like an unknown one, so statuses do not reveal it. The request path is forwarded unchanged under
+  `/ext-ui/<name>/`; ambiguous paths (encoded separators or dots, `..`, `//`, `;`, backslashes, control characters)
+  and token/URL-like query names are rejected, not normalized. Cookies, `Authorization`, internal/device keys and
+  forwarded/identity headers are never sent to the static server; upstream `Set-Cookie` and `Location` are never
+  returned; redirects become `502`. Bodies are streamed unbuffered with ranges and `HEAD`. Responses (and errors) are
+  `Cache-Control: no-store`. The asset client accepts no cookies.
+- **Registration.** The UI bundle is declared by one upstream of type `ui` (`base_url`, `entry` under
+  `/ext-ui/<extension name>/`, `remote_name` unique across extensions, optional `required_action`, `health_path`
+  defaulting to `entry`); routes cannot target it. The `ui` section holds only `contractVersion` and `contributions`
+  and needs a `ui` upstream. The extension name must be one safe path segment (`_`-prefixed names are reserved).
+  `schema_version` stays `1`. Non-UI routes keep working.
+- **Health.** `POST /extensions/{name}/health-check` probes each upstream directly (no cookie). The `ui` upstream probes its entry file by default; a `2xx` entry means "reachable", not "valid bundle".
+
+**Routing and deployment.**
+
+- Local (API on the host): the platform's Traefik service carries the generic router
+  `Host(app.<domain>) && PathPrefix(/ext-ui/)` → `backend-dev@file` with `priority=200` and no StripPrefix. The host-run
+  API reaches extension UI servers on loopback ports (`127.0.0.1:<port>`, allowlisted by `localhost:*`); never publish
+  them on all interfaces. A containerized API is reached by the same router through its own service.
+- Kubernetes: one `/ext-ui/` rule on the app host to the API Service. Private ClusterIP Services for extensions, no
+  public extension ingress, LoadBalancer or NodePort. A `NetworkPolicy` should allow ingress to each extension from the
+  API pods only (and the API's egress and DNS); confirm the CNI enforces it. Add only the extension host:port to the
+  allowlist. The same-origin assets need no CORS entries. Do not route ports 8500/8501.
+- Sessions are database-backed but extension routes remain single-process (see above).
+- Rollback: do not restore anonymous direct delivery. Disable the extension UIs until API, app and manifests are
+  compatible again; the additive `extension_asset_sessions` table can stay unused.
 
 ## Further documentation
 

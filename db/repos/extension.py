@@ -58,7 +58,7 @@ class ExtensionRepository(ABC):
 
     @abstractmethod
     async def find_extension_by_ui_remote_name(self, remote_name: str, exclude_name: Optional[str] = None) -> Optional[str]:
-        """Name of an extension (other than `exclude_name`) whose stored ui uses `remote_name`."""
+        """Name of an extension (other than `exclude_name`) whose `ui` upstream uses `remote_name`."""
         pass
 
     @abstractmethod
