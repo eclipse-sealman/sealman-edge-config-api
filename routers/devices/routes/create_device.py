@@ -151,6 +151,7 @@ async def create_device(
                 clean_body["registrationId"] = registration_id
             clean_body["template"] = template_id
             clean_body["enabled"] = True
+            clean_body["reinstallConfig1"] = True
             await SmartEMS.edit_device(sems_device["id"], clean_body)
 
         else:
@@ -171,6 +172,7 @@ async def create_device(
                 "enabled": True,
                 "staging": False,
                 "template": template_id,
+                "reinstallConfig1": True,
             }
             await SmartEMS.create_device(payload)
 
