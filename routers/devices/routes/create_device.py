@@ -1,9 +1,10 @@
-from async_requests import get_async, put_async, delete_async
+from async_requests import get_async, put_async, delete_async, post_async
 import logging
 from smart_ems import SmartEMS
 from exceptions import APIError, IoTBackendAPIError
 from db.repos.device import DeviceRepository
 from db.repos.device_template import DeviceTemplateRepository
+from db.repos.base_deployment import BaseDeploymentRepository
 from db.repos.platform_functions import PlatformFunctionsRepository
 import asyncio
 from smart_ems import generate_resp_from_device_info
@@ -11,10 +12,28 @@ from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
 from constants import IOT_HUB_NAME, BOOTSTRAP_SEMS_TEMPLATE_NAME, AZURE_IOT_EDGE_ENABLED_VARIABLE
 from helper import encode_iothub_id, get_iothub_auth_headers
 from routers.platform_configuration.readiness import missing_required_variables, tpm_available
+from routers.platform_configuration.base_deployment import get_base_deployment
 
 logger = logging.getLogger("EdgeConfigAPI")
 
 IOT_HUB_API_VERSION = "2021-04-12"
+
+
+async def apply_base_deployment(
+    encoded_device: str,
+    headers: dict,
+    template_repo: DeviceTemplateRepository,
+    base_deployment_repo: BaseDeploymentRepository,
+) -> None:
+    """Sets the SEALMAN base deployment manifest directly on the IoT Edge device, without any tag or automatic deployment."""
+    base_deployment = await get_base_deployment(template_repo, base_deployment_repo)
+    url = f"https://{IOT_HUB_NAME}/devices/{encoded_device}/applyConfigurationContent?api-version={IOT_HUB_API_VERSION}"
+    responses = {}
+    await post_async(url, responses, _json=base_deployment["manifest"]["content"], headers=headers, timeout=15)
+    resp = responses[url]
+    if resp.status_code not in (200, 204):
+        raise IoTBackendAPIError(resp.text, resp.status_code)
+
 
 async def create_device(
     device_id: str,
@@ -22,6 +41,7 @@ async def create_device(
     repo: DeviceRepository,
     template_repo: DeviceTemplateRepository,
     functions_repo: PlatformFunctionsRepository,
+    base_deployment_repo: BaseDeploymentRepository,
 ):
     encoded_device = encode_iothub_id(device_id)
     auth_type = body.get("authType")
@@ -87,6 +107,10 @@ async def create_device(
         if resp.status_code not in [200, 201, 409]:
             raise IoTBackendAPIError(resp.text, resp.status_code)
         created_in_iothub = True
+
+        # An already existing hub device (409) keeps its current deployment.
+        if resp.status_code != 409:
+            await apply_base_deployment(encoded_device, headers, template_repo, base_deployment_repo)
 
         # 4. GET CONNECTION STRING FROM IoTHub (manual provisioning only)
         connection_string = None

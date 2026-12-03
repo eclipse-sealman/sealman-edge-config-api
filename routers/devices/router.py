@@ -10,6 +10,7 @@ from db.repos.device_template import DeviceTemplateRepository
 from db.repos.field_file import FieldFileRepository
 from db.repos.user import UserRepository
 from db.repos.platform_functions import PlatformFunctionsRepository
+from db.repos.base_deployment import BaseDeploymentRepository
 from db.session import get_repository
 from exceptions import APIError
 from .routes.get_devices import get_devices, populate_cache_from_iot_hub_query
@@ -169,10 +170,11 @@ async def create_device_route(
     repo: DeviceRepository = Depends(get_repository(DeviceRepository)),
     template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
     functions_repo: PlatformFunctionsRepository = Depends(get_repository(PlatformFunctionsRepository)),
+    base_deployment_repo: BaseDeploymentRepository = Depends(get_repository(BaseDeploymentRepository)),
     _=Depends(ABACDeviceCreateCheck(Device.CREATE)),
 ):
     body = await request.json()
-    return await create_device(device_id, body, repo, template_repo, functions_repo)
+    return await create_device(device_id, body, repo, template_repo, functions_repo, base_deployment_repo)
 
 
 @devices.delete("/{device_id}")
