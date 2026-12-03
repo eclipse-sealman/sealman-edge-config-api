@@ -50,6 +50,7 @@ from .schemas import (
     DeploymentVersionResponse,
     DeploymentVersionWrite,
     DeploymentWrite,
+    EdgeRuntime,
     IoTEdgeDefinition,
     MessageResponse,
     RegistryRepositoriesResponse,
@@ -75,6 +76,11 @@ deployment_management = BaseAPIRouter(
 
 _config_read = Depends(ABACPermissionCheck(Platform.CONFIG_READ, device_path=None))
 _config_write = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None))
+
+
+@deployment_management.get("/iotedge-runtime-defaults", response_model=EdgeRuntime)
+async def get_iotedge_runtime_defaults(_=_config_read):
+    return EdgeRuntime()
 
 
 @deployment_management.get(

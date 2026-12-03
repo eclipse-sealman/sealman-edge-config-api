@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from constants import EDGE_AGENT_IMAGE, EDGE_HUB_IMAGE
+
 
 class EdgeRuntimeComponent(BaseModel):
     image: str = Field(min_length=1, max_length=1000)
@@ -18,12 +20,12 @@ class EdgeHubComponent(EdgeRuntimeComponent):
 class EdgeRuntime(BaseModel):
     edge_agent: EdgeRuntimeComponent = Field(
         default_factory=lambda: EdgeRuntimeComponent(
-            image="mcr.microsoft.com/azureiotedge-agent:1.5"
+            image=EDGE_AGENT_IMAGE or "mcr.microsoft.com/azureiotedge-agent:1.5"
         )
     )
     edge_hub: EdgeHubComponent = Field(
         default_factory=lambda: EdgeHubComponent(
-            image="mcr.microsoft.com/azureiotedge-hub:1.5"
+            image=EDGE_HUB_IMAGE or "mcr.microsoft.com/azureiotedge-hub:1.5"
         )
     )
     routes: dict[str, str] = Field(default_factory=dict)

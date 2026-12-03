@@ -62,7 +62,9 @@ def test_build_module_twin_desired_converts_saved_iot_edge_definition():
     assert edge_agent["modules"]["sample"]["imagePullPolicy"] == "on-create"
     assert "imagePullPolicy" not in edge_agent["modules"]["sample"]["settings"]
     assert edge_hub["storeAndForwardConfiguration"]["timeToLiveSecs"] == 3600
-    assert edge_hub["routes"]["upstream"] == "FROM /messages/* INTO $upstream"
+    assert edge_hub["routes"]["upstream"] == {
+        "route": "FROM /messages/* INTO $upstream"
+    }
 
 
 def test_private_registry_credentials_are_added_only_to_edge_agent_runtime(monkeypatch):

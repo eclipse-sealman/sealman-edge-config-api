@@ -163,7 +163,10 @@ def build_module_twin_desired(definition: dict[str, Any]) -> tuple[dict, dict]:
         "storeAndForwardConfiguration": {
             "timeToLiveSecs": edge_hub.get("store_and_forward_ttl_secs", 7200)
         },
-        "routes": runtime.get("routes", {}),
+        "routes": {
+            name: {"route": route}
+            for name, route in runtime.get("routes", {}).items()
+        },
     }
     return edge_agent_desired, edge_hub_desired
 
