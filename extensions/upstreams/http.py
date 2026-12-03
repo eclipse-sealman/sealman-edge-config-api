@@ -11,6 +11,7 @@ understand the upstream's content type to relay it correctly.
 
 import logging
 import re
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote
 
@@ -84,6 +85,10 @@ _RESPONSE_HEADER_DENYLIST = _HOP_BY_HOP | {"date", "server", "set-cookie"}
 # A read timeout bounds the gap between chunks, not the whole response.
 _TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=60.0, pool=5.0)
 _client = httpx.AsyncClient(verify=not ALLOW_INSECURE_HTTPS, timeout=_TIMEOUT)
+# Separate client for UI asset delivery. It serves every user, and a cookie jar would store an upstream's
+# Set-Cookie (never forwarded to the browser) and replay it to the upstream for other users, so it accepts none.
+_asset_client = httpx.AsyncClient(verify=not ALLOW_INSECURE_HTTPS, timeout=_TIMEOUT)
+_asset_client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
 
 
 def _resolve_upstream_path(upstream_path: str, request: Request) -> str:
@@ -245,3 +250,83 @@ def body_schema_from_document(document: Optional[dict], upstream_path: str, meth
         logger.info(f"OpenAPI document declares no JSON body for {method} {upstream_path}: {exc}")
         return None
 
+
+
+_ASSET_REQUEST_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "range",
+    "if-range",
+    "if-none-match",
+    "if-modified-since",
+}
+_ASSET_RESPONSE_HEADERS = {
+    "accept-ranges",
+    "content-encoding",
+    "content-language",
+    "content-length",
+    "content-range",
+    "content-type",
+    "etag",
+    "last-modified",
+    "vary",
+}
+
+
+def _asset_request_headers(request: Request) -> List[Tuple[str, str]]:
+    """Browser-facing identity (cookies, Authorization, forwarded/caller headers) never
+    reaches a static file server; only content-negotiation and range/validator headers do."""
+    denied = _connection_tokens(request.headers.getlist("connection"))
+    return [
+        (name, value)
+        for name, value in request.headers.items()
+        if name.lower() in _ASSET_REQUEST_HEADERS and name.lower() not in denied
+    ]
+
+
+def _asset_response_headers(response: httpx.Response) -> List[Tuple[bytes, bytes]]:
+    denied = _connection_tokens(response.headers.get_list("connection"))
+    return [
+        (name.decode("ascii").lower().encode("ascii"), value)
+        for name, value in response.headers.raw
+        if name.decode("ascii").lower() in _ASSET_RESPONSE_HEADERS and name.decode("ascii").lower() not in denied
+    ]
+
+
+async def _relay_asset_body(resp: httpx.Response, send_body: bool) -> AsyncIterator[bytes]:
+    # The generator's own `finally` closes the upstream even when the client disconnects
+    # mid-stream, which a BackgroundTask would not reliably do.
+    try:
+        if send_body:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+    finally:
+        await resp.aclose()
+
+
+async def stream_asset(request: Request, target: str, query: List[Tuple[str, str]]) -> Response:
+    """Relays one static asset (GET/HEAD) from `target` without following redirects.
+
+    Statuses such as 200, 206, 304, 404 and 416 pass through; any other redirect is
+    refused (502) so an upstream `Location` can never reach the browser. Body bytes are
+    relayed raw and unbuffered. Cache policy is the caller's: upstream cache headers are
+    not forwarded."""
+    req = _asset_client.build_request(request.method, target, params=query, headers=_asset_request_headers(request))
+    try:
+        resp = await _asset_client.send(req, stream=True, follow_redirects=False)
+    except httpx.RequestError as exc:
+        status_code, detail = _upstream_error(exc)
+        logger.warning(f"Extension asset request failed: {request.method} {target} ({type(exc).__name__}: {exc})")
+        return JSONResponse({"detail": detail}, status_code=status_code)
+
+    if 300 <= resp.status_code < 400 and resp.status_code != 304:
+        await resp.aclose()
+        logger.warning(f"Extension asset upstream answered a redirect ({resp.status_code}) for {target}")
+        return JSONResponse({"detail": "Upstream redirected"}, status_code=502)
+
+    response = StreamingResponse(
+        _relay_asset_body(resp, send_body=request.method != "HEAD" and resp.status_code != 304),
+        status_code=resp.status_code,
+    )
+    response.raw_headers.extend(_asset_response_headers(resp))
+    return response
