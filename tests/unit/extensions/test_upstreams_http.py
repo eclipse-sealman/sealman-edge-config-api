@@ -450,3 +450,38 @@ def test_request_headers_without_caller_adds_none():
     request = _make_request(headers={"X-Sealman-User-Id": "spoofed", "X-Sealman-User-Name": "spoofed"})
     headers = http_upstream._request_headers(request)
     assert not [name for name, _ in headers if name.startswith("x-sealman-")]
+
+
+@pytest.mark.asyncio
+async def test_asset_client_never_stores_upstream_cookies():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, headers={"Set-Cookie": "upstream=session; Path=/"}, content=b"x")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client.cookies.jar.set_policy(http_upstream._asset_client.cookies.jar._policy)
+    await client.get("http://localhost:9000/a")
+    await client.get("http://localhost:9000/b")
+    assert seen == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_stream_asset_does_not_forward_credentials_or_follow_redirects(monkeypatch):
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(302, headers={"Location": "http://169.254.169.254/"})
+
+    monkeypatch.setattr(http_upstream, "_asset_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    request = _make_request(
+        path="/ext-ui/x/a.js",
+        headers={"cookie": "sealman_ext_assets=s", "authorization": "Bearer t", "range": "bytes=0-1", "x-forwarded-for": "1.2.3.4"},
+    )
+    response = await http_upstream.stream_asset(request, "http://localhost:9000/ext-ui/x/a.js", [])
+    assert response.status_code == 502
+    assert len(sent) == 1
+    assert dict(sent[0].headers).get("range") == "bytes=0-1"
+    assert not {"cookie", "authorization", "x-forwarded-for"} & set(sent[0].headers)

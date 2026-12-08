@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete
 
-from db.models.extension import Extension as ExtensionModel
+from db.models.extension import Extension as ExtensionModel, ExtensionUpstream
 from tests.integration.test_abac_authorization import AbacFixtures
 
 
@@ -24,7 +24,9 @@ def _replace(**overrides) -> dict:
     return {"target": "module", "placement": "replace:config", "module": "./Config", "label": "Config", **overrides}
 
 
-def _ui(entry="/ext-ui/crm/remoteEntry.js", module=None, target=None, remote_name="crm", contributions=None) -> dict:
+def _ui(entry=None, module=None, target=None, remote_name="crm", contributions=None, **bundle) -> dict:
+    """A `ui` section. `entry`, `remote_name` and `bundle` (e.g. required_action) describe the `ui` upstream
+    and are moved there by `_manifest`."""
     if contributions is None:
         contribution = _section()
         if module is not None:
@@ -32,7 +34,7 @@ def _ui(entry="/ext-ui/crm/remoteEntry.js", module=None, target=None, remote_nam
         if target is not None:
             contribution["target"] = target
         contributions = [contribution]
-    return {"contractVersion": 1, "entry": entry, "remoteName": remote_name, "contributions": contributions}
+    return {"contractVersion": 1, "contributions": contributions, "_bundle": {"entry": entry, "remote_name": remote_name, **bundle}}
 
 
 def _manifest(ui=None) -> dict:
@@ -44,6 +46,10 @@ def _manifest(ui=None) -> dict:
         "routes": [{"upstream": "svc", "path": f"/{name}/ping", "upstream_path": "/ping"}],
     }
     if ui is not None:
+        ui = dict(ui)
+        bundle = ui.pop("_bundle")
+        bundle["entry"] = bundle["entry"] or f"/ext-ui/{name}/remoteEntry.js"
+        manifest["upstreams"]["ui"] = {"type": "ui", "base_url": "http://localhost:9000", **bundle}
         manifest["ui"] = ui
     return manifest
 
@@ -51,9 +57,12 @@ def _manifest(ui=None) -> dict:
 class TestExtensionUiManifest:
     async def test_ui_entry_must_be_same_origin_path(self, client):
         for entry in ["https://evil.example/remoteEntry.js", "//evil.example/r.js", "/a\\b.js", "remoteEntry.js",
-                      "/r?v=1.js", "/r#x.js", "/a b.js", "/a\tb.js"]:
+                      "/r?v=1.js", "/r#x.js", "/a b.js", "/a\tb.js", "/ext-ui/other/remoteEntry.js"]:
             r = await client.post("/extensions", json=_manifest(ui=_ui(entry=entry)))
             assert r.status_code == 422, entry
+        manifest = _manifest(ui=_ui())
+        manifest["upstreams"]["ui"]["entry"] = f"/ext-ui/{manifest['name']}/../x/remoteEntry.js"
+        assert (await client.post("/extensions", json=manifest)).status_code == 422
 
     async def test_ui_formats_validated_unknown_target_accepted(self, client):
         assert (await client.post("/extensions", json=_manifest(ui=_ui(module="EndpointPanel")))).status_code == 422
@@ -74,7 +83,7 @@ class TestExtensionUiManifest:
         assert r.status_code == 201
         ui = r.json()["ui"]
         assert ui["contributions"][0]["target"] == "future-thing"
-        assert ui["contractVersion"] == 1 and ui["remoteName"] == remote
+        assert ui["contractVersion"] == 1 and r.json()["upstreams"]["ui"]["remote_name"] == remote
         assert ui["contributions"][1]["requiredAction"] == action["requiredAction"]
         clash = await client.post("/extensions", json=_manifest(ui=_ui(remote_name=remote)))
         assert clash.status_code == 409
@@ -143,7 +152,17 @@ async def _insert_enabled(db_session, remote_name):
     """Non-admin users cannot register extensions, so the row is inserted directly."""
     name = _name()
     ui = _gated_ui(remote_name)
-    db_session.add(ExtensionModel(name=name, description="", schema_version=1, enabled=True, ui=ui))
+    bundle = ui.pop("_bundle")
+    extension = ExtensionModel(name=name, description="", schema_version=1, enabled=True, ui=ui)
+    db_session.add(extension)
+    await db_session.flush()
+    db_session.add(
+        ExtensionUpstream(
+            extension_id=extension.id, key="ui", type="ui", base_url="http://localhost:9000",
+            entry=f"/ext-ui/{name}/remoteEntry.js", remote_name=bundle["remote_name"],
+            health_path=f"/ext-ui/{name}/remoteEntry.js",
+        )
+    )
     await db_session.commit()
     return name
 
@@ -190,3 +209,43 @@ class TestExtensionUiListAsPlainUser:
             assert [c["label"] for e in r.json() if e["name"] == name for c in e["contributions"]] == ["Plain"]
         finally:
             await _drop(db_session, name)
+
+
+class TestExtensionUiUpstreamContract:
+    async def test_ui_needs_exactly_one_pathless_ui_upstream(self, client):
+        no_upstream = _manifest(ui=_ui())
+        del no_upstream["upstreams"]["ui"]
+        assert (await client.post("/extensions", json=no_upstream)).status_code == 422
+        two = _manifest(ui=_ui(remote_name="two_a"))
+        two["upstreams"]["ui2"] = {**two["upstreams"]["ui"], "remote_name": "two_b"}
+        assert (await client.post("/extensions", json=two)).status_code == 422
+        pathy = _manifest(ui=_ui())
+        pathy["upstreams"]["ui"]["base_url"] = "http://localhost:9000/ext-ui/x"
+        assert (await client.post("/extensions", json=pathy)).status_code == 422
+
+    async def test_routes_cannot_target_the_ui_upstream(self, client):
+        manifest = _manifest(ui=_ui())
+        manifest["routes"][0]["upstream"] = "ui"
+        assert (await client.post("/extensions", json=manifest)).status_code == 422
+
+    async def test_old_ui_shape_is_rejected(self, client):
+        manifest = _manifest(ui=_ui())
+        manifest["ui"]["entry"] = "/ext-ui/x/remoteEntry.js"
+        assert (await client.post("/extensions", json=manifest)).status_code == 400
+
+    async def test_bundle_action_must_exist_and_extension_name_must_be_a_path_segment(self, client):
+        assert (await client.post("/extensions", json=_manifest(ui=_ui(required_action="nope.unknown")))).status_code == 422
+        manifest = _manifest(ui=_ui())
+        manifest["name"] = "bad name"
+        manifest["routes"][0]["path"] = "/bad/ping"
+        manifest["upstreams"]["ui"]["entry"] = "/ext-ui/bad name/remoteEntry.js"
+        assert (await client.post("/extensions", json=manifest)).status_code == 422
+
+    async def test_ui_upstream_round_trips_and_health_defaults_to_entry(self, client):
+        manifest = _manifest(ui=_ui(required_action="device.metadata.write", remote_name=f"rt{uuid4().hex[:6]}"))
+        created = await client.post("/extensions", json=manifest)
+        assert created.status_code == 201
+        upstream = created.json()["upstreams"]["ui"]
+        assert upstream["required_action"] == "device.metadata.write"
+        assert upstream["health_path"] == upstream["entry"]
+        await client.delete(f"/extensions/{manifest['name']}")

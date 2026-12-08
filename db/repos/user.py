@@ -37,6 +37,10 @@ class UserRepository(ABC):
         pass
 
     @abstractmethod
+    async def set_admin_granted(self, user_id: str, granted: bool) -> Optional[dict[str, Any]]:
+        pass
+
+    @abstractmethod
     async def delete(self, user_id: str) -> bool:
         pass
 

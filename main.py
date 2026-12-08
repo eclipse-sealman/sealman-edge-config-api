@@ -29,7 +29,7 @@ from db.repos.device import DeviceRepository
 from exceptions import APIError
 from db.session import AsyncSessionLocal, get_repository
 from db.migration import run_migrations
-from extensions import hydrate_all_routes, setup_extensions, start_side_apps
+from extensions import hydrate_all_routes, setup_extensions, start_asset_session_cleanup, start_side_apps
 from periodic_task import create_periodic_task
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
 from routers.smart_ems.device_config.task_processor import process_pending_config_applies
@@ -37,7 +37,8 @@ from routers.smart_ems.password_renewal_task_processor import (
     process_password_renewal_tasks,
 )
 from smart_ems import init_smart_ems
-from bootstrap import bootstrap_sems, bootstrap_iothub_base_deployment
+from bootstrap import bootstrap_sems
+from bootstrap.template_defaults import seed_sems_connection_defaults
 from authorization.sync_permissions import sync_permissions_to_db
 from helper import AuditTrail
 
@@ -46,6 +47,7 @@ from routers.general.router import general
 from routers.module_config.router import module_config
 from routers.module_config.templates_router import module_config_template_groups, module_config_templates, module_config_devices
 from routers.smart_ems.router import smart_ems
+from routers.password.router import password, is_password_path, prevent_password_caching
 from routers.network_discovery.router import network_discovery
 from routers.auth.router import auth
 from routers.lines.router import lines
@@ -56,7 +58,10 @@ from routers.compose_deployments.router import compose_deployment, active_deploy
 from routers.devices.router import devices
 from routers.endpoint.router import endpoints
 from routers.service.router import services
+from routers.field_files.router import field_files
 from routers.device_type.router import device_types
+from routers.deployment_management.router import deployment_management
+from routers.deployment_management.dispatcher import process_deployment_dispatch_jobs
 from routers.ui_metrics.router import ui_metrics
 
 # logger config
@@ -91,7 +96,7 @@ async def _start_extensions() -> list[asyncio.Task]:
     if not EXTENSIONS_ENABLED:
         return []
     await hydrate_all_routes()
-    return start_side_apps()
+    return start_side_apps() + start_asset_session_cleanup()
 
 
 @asynccontextmanager
@@ -100,6 +105,7 @@ async def lifespan(_: FastAPI):
     await loop.run_in_executor(None, run_migrations)
 
     await sync_permissions_to_db()
+    await seed_sems_connection_defaults()
 
     jwks_refresh_task = None
 
@@ -118,7 +124,6 @@ async def lifespan(_: FastAPI):
 
     if BOOTSTRAP_ENABLED:
         await bootstrap_sems()
-        await bootstrap_iothub_base_deployment()
 
     sems_token_refresh = asyncio.create_task(init_smart_ems())
 
@@ -144,7 +149,17 @@ async def lifespan(_: FastAPI):
     background_tasks.add(
         asyncio.create_task(
             create_periodic_task(
-                func=process_pending_config_applies,
+                func=process_deployment_dispatch_jobs,
+                interval=1,
+                initial_delay=5,
+            )
+        )
+    )
+
+    background_tasks.add(
+        asyncio.create_task(
+            create_periodic_task(
+                 func=process_pending_config_applies,
                 interval=DEVICE_CONFIG_RECONCILE_INTERVAL,
                 initial_delay=90,
             )
@@ -207,6 +222,11 @@ async def add_path_to_audit_trail_log(request: Request, call_next):
         query_params = f"?{request.query_params}"
     await AuditTrail.log_route(f"{request.method} {request.url.path}{query_params}")
     response = await call_next(request)
+    if is_password_path(request.url.path):
+        prevent_password_caching(response)
+    if request.scope["path"].startswith("/ext-ui") and "cache-control" not in response.headers:
+        # Paths the mounted asset app never matches (e.g. control characters) are answered by this app.
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -221,13 +241,16 @@ app.include_router(general)
 app.include_router(compose_deployment)
 app.include_router(endpoints)
 app.include_router(services)
+app.include_router(field_files)
 app.include_router(device_types)
+app.include_router(deployment_management)
 app.include_router(active_deployment)
 app.include_router(module_config)
 app.include_router(module_config_template_groups)
 app.include_router(module_config_templates)
 app.include_router(module_config_devices)
 app.include_router(smart_ems)
+app.include_router(password)
 app.include_router(cmd_proxy)
 app.include_router(network_discovery)
 app.include_router(lines)
@@ -263,11 +286,11 @@ if ENABLE_DOCS:
 
 # exception handlers
 @app.exception_handler(APIError)
-async def handle_api_error(_: Request, ex: APIError):
+async def handle_api_error(request: Request, ex: APIError):
     logger.error(f"APIError: [{ex}]")
     return JSONResponse(
         status_code=ex.status_code,
-        content={"message": f"{ex.message}"},
+        content={"message": str(ex) if is_password_path(request.url.path) else f"{ex.message}"},
     )
 
 
@@ -291,7 +314,15 @@ async def handle_fast_api_req_validation_error(_: Request, ex: RequestValidation
 
 
 @app.exception_handler(Exception)
-async def handle(_: Request, ex):
+async def handle(request: Request, ex):
+    if is_password_path(request.url.path):
+        logger.error("Unhandled password operation failure (%s)", type(ex).__name__)
+        response = JSONResponse(
+            status_code=500,
+            content={"message": "Password operation failed; check server diagnostics."},
+        )
+        prevent_password_caching(response)
+        return response
     logger.error(f"Unhandled exception: [{ex}]")
     return JSONResponse(status_code=500, content={"message": str(ex)})
 

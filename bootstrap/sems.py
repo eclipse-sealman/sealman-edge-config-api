@@ -17,6 +17,7 @@ Bootstrap flow
      version does not use the current Twig content, create a new config
      (name suffixed with a content hash) and promote it as new production version.
      SEMS denies editing a config used in production, hence the new version.
+  5. Verify the template exists in SEMS; otherwise the error is logged.
 """
 
 import hashlib
@@ -335,6 +336,16 @@ async def _config_template_setup(token: str) -> None:
     await _push_to_production(token, template["id"], config_id, version_name)
 
 
+async def _verify_template_exists(token: str) -> None:
+    """Fail loudly if the sealman template is missing in SEMS after the bootstrap ran."""
+    template = await _find_one("/web/api/template/list", "name", BOOTSTRAP_SEMS_TEMPLATE_NAME, token)
+    if template is None:
+        raise RuntimeError(
+            f"Template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' does not exist in SEMS after bootstrap — "
+            "device configuration features will not work"
+        )
+    _log.info("Verified: template '%s' exists in SEMS (id=%s)", BOOTSTRAP_SEMS_TEMPLATE_NAME, template["id"])
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Public entrypoint
 # ─────────────────────────────────────────────────────────────────────────────
@@ -380,7 +391,7 @@ async def bootstrap_sems() -> None:
             await _disable_fixture_admin(token)
 
         await _config_template_setup(token)
-
+        await _verify_template_exists(token)
     except Exception as ex:
         _log.error("Bootstrap encountered an unexpected error — continuing startup: %s", ex, exc_info=True)
         _log.warning("═══ SEMS Bootstrap — done WITH ERRORS (see above) ═══")

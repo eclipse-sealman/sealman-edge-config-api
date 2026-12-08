@@ -4,13 +4,6 @@ import base64
 
 load_dotenv()
 
-# Dependencies
-LAN_EDGE_TEMPLATE_VERSIONS = []
-LAN_EDGE_TEMPLATES = os.getenv("LAN_EDGE_TEMPLATES")
-if LAN_EDGE_TEMPLATES is not None:
-    lan_edge_templates = [t.strip() for t in LAN_EDGE_TEMPLATES.split(",")]
-    LAN_EDGE_TEMPLATE_VERSIONS.extend(lan_edge_templates)
-
 # AAD login URL
 AZURE_AD_INSTANCE = "https://login.microsoftonline.com/"
 
@@ -101,9 +94,21 @@ BOOTSTRAP_SEMS_TEMPLATE_NAME = os.getenv(
     "BOOTSTRAP_SEMS_TEMPLATE_NAME", "sealman-template"
 )
 BOOTSTRAP_SEMS_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_DEVICE_TYPE", "Edge gateway")
+# SEMS device variable read by the bootstrap twig; "false" drops the azure block from the rendered config.
+AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
+# SEMS device variables holding JSON objects; sent with SEMS variable type jsonObject so the twig receives them as arrays.
+CONTAINER_REGISTRY_AUTHS_VARIABLE = "container_registry_auths"
+STATIC_COMPOSE_FILES_VARIABLE = "static_compose_files"
+JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE})
+# Permanent SEMS-only device used to render the bootstrap config for the platform config check; digits only to satisfy DEVICE_SERIAL_NUMBER_PATTERN.
+CONFIG_TEST_DEVICE_SERIAL = "00000000"
+CONFIG_TEST_DEVICE_NAME = "platform-config-test"
+# SEMS device types that receive the platform-wide variables (matched case-insensitively by name).
+VARIABLE_DEVICE_TYPE_NAMES = ("Edge gateway", "Edge gateway with VPN Container Client", "qemu")
+MAX_CONTAINER_REGISTRIES = 4
 BOOTSTRAP_SEMS_HEALTH_TIMEOUT = int(os.getenv("BOOTSTRAP_SEMS_HEALTH_TIMEOUT", "120"))
 
-# IoTHub Bootstrap — idempotent creation of the base automatic deployment
+# Identity of the base deployment manifest kept in the platform DB (not created in the IoT Hub)
 BOOTSTRAP_IOTHUB_DEPLOYMENT_NAME = os.getenv(
     "BOOTSTRAP_IOTHUB_DEPLOYMENT_NAME", "seal-base-deployment"
 )
@@ -121,6 +126,9 @@ CONTAINER_REGISTRY_PASSWORD = os.getenv("CONTAINER_REGISTRY_PASSWORD", "")
 CONTAINER_REGISTRY_CREDENTIALS_ENCODED = base64.b64encode(
     f"{CONTAINER_REGISTRY_USERNAME}:{CONTAINER_REGISTRY_PASSWORD}".encode()
 ).decode()
+DEPLOYMENT_REGISTRY_HOST = os.getenv("DEPLOYMENT_REGISTRY_HOST", "")
+DEPLOYMENT_REGISTRY_USERNAME = os.getenv("DEPLOYMENT_REGISTRY_USERNAME", "")
+DEPLOYMENT_REGISTRY_PASSWORD = os.getenv("DEPLOYMENT_REGISTRY_PASSWORD", "")
 SEMS_DEVICE_URL = os.getenv("SEMS_DEVICE_URL", "")
 
 SEMS_DEVICE_TEMPLATE_VARIABLES = {
@@ -140,3 +148,5 @@ EXTENSIONS_INTERNAL_API_PORT = int(os.getenv("EXTENSIONS_INTERNAL_API_PORT", "85
 EXTENSIONS_FIELD_API_HOST = os.getenv("EXTENSIONS_FIELD_API_HOST", "127.0.0.1")
 EXTENSIONS_FIELD_API_PORT = int(os.getenv("EXTENSIONS_FIELD_API_PORT", "8501"))
 EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST = os.getenv("EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST", "")
+# Maximum lifetime of an extension asset session (also capped by the login JWT's expiry).
+EXTENSIONS_ASSET_SESSION_TTL_SECONDS = int(os.getenv("EXTENSIONS_ASSET_SESSION_TTL_SECONDS", "600"))
