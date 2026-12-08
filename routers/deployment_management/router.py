@@ -50,6 +50,9 @@ from .schemas import (
     DeploymentVersionResponse,
     DeploymentVersionWrite,
     DeploymentWrite,
+    DeviceDeploymentResponse,
+    DeviceDeploymentRunWrite,
+    DeviceDeploymentVersionOption,
     EdgeRuntime,
     IoTEdgeDefinition,
     MessageResponse,
@@ -76,6 +79,10 @@ deployment_management = BaseAPIRouter(
 
 _config_read = Depends(ABACPermissionCheck(Platform.CONFIG_READ, device_path=None))
 _config_write = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None))
+_device_read = Depends(ABACPermissionCheck(Device.READ, device_path="device_id"))
+_device_deploy = Depends(
+    ABACPermissionCheck(Device.DEPLOYMENT_WRITE, device_path="device_id")
+)
 
 
 @deployment_management.get("/iotedge-runtime-defaults", response_model=EdgeRuntime)
@@ -931,6 +938,112 @@ async def preview_deployment_run(
     )
 
 
+async def _queue_run(
+    session: AsyncSession,
+    deployment: Deployment,
+    deployment_version: DeploymentVersion,
+    rule_version: DeploymentTargetRuleVersion,
+    device_ids: list[str],
+    idempotency_key: UUID,
+    source: str,
+) -> DeploymentRun:
+    run = DeploymentRun(
+        deployment_id=deployment.id,
+        deployment_version_id=deployment_version.id,
+        rule_version_id=rule_version.id,
+        idempotency_key=idempotency_key,
+        total_devices=len(device_ids),
+        pending=0,
+    )
+    session.add(run)
+    await session.flush()
+
+    session.add_all(
+        DeploymentRunDevice(run_id=run.id, device_id=device_id, state="QUEUED")
+        for device_id in device_ids
+    )
+    assignment_by_device: dict[str, tuple[int, int]] = {}
+    for start in range(0, len(device_ids), 500):
+        batch = device_ids[start : start + 500]
+        statement = pg_insert(DeviceDeployment).values(
+            [
+                {
+                    "device_id": device_id,
+                    "deployment_id": deployment.id,
+                    "desired_version_id": deployment_version.id,
+                    "desired_state": "DEPLOYED",
+                    "source": source,
+                    "rule_version_id": rule_version.id,
+                    "assignment_generation": 1,
+                }
+                for device_id in batch
+            ]
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[
+                DeviceDeployment.device_id,
+                DeviceDeployment.deployment_id,
+            ],
+            set_={
+                "desired_version_id": statement.excluded.desired_version_id,
+                "desired_state": statement.excluded.desired_state,
+                "source": statement.excluded.source,
+                "rule_version_id": statement.excluded.rule_version_id,
+                "assignment_generation": DeviceDeployment.assignment_generation + 1,
+            },
+        ).returning(
+            DeviceDeployment.device_id,
+            DeviceDeployment.id,
+            DeviceDeployment.assignment_generation,
+        )
+        rows = (await session.execute(statement)).all()
+        assignment_by_device.update(
+            {
+                device_id: (assignment_id, generation)
+                for device_id, assignment_id, generation in rows
+            }
+        )
+
+    session.add_all(
+        DeploymentExecution(
+            run_id=run.id,
+            device_deployment_id=assignment_by_device[device_id][0],
+            deployment_version_id=deployment_version.id,
+            rule_version_id=rule_version.id,
+            generation=assignment_by_device[device_id][1],
+            content_hash=deployment_version.content_hash,
+            state="QUEUED",
+            trigger_source=source,
+        )
+        for device_id in device_ids
+    )
+    await session.flush()
+    execution_rows = (
+        await session.execute(
+            select(DeploymentExecution, DeviceDeployment.device_id)
+            .join(
+                DeviceDeployment,
+                DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+            )
+            .where(DeploymentExecution.run_id == run.id)
+        )
+    ).all()
+    execution_by_device = {
+        device_id: execution for execution, device_id in execution_rows
+    }
+    session.add_all(
+        DeploymentDispatchJob(
+            execution_id=execution_by_device[device_id].id,
+            device_id=device_id,
+            device_deployment_id=assignment_by_device[device_id][0],
+            expected_generation=assignment_by_device[device_id][1],
+        )
+        for device_id in device_ids
+    )
+    await session.commit()
+    return run
+
+
 @deployment_management.post(
     "/executions", response_model=DeploymentRunResponse, status_code=201
 )
@@ -1012,102 +1125,16 @@ async def create_deployment_run(
         )
 
     device_ids = sorted({device.device_id for device in devices})
-    run = DeploymentRun(
-        deployment_id=deployment.id,
-        deployment_version_id=deployment_version.id,
-        rule_version_id=rule_version.id,
-        idempotency_key=body.idempotency_key,
-        total_devices=len(device_ids),
-        pending=0,
-    )
     try:
-        session.add(run)
-        await session.flush()
-
-        session.add_all(
-            DeploymentRunDevice(run_id=run.id, device_id=device_id, state="QUEUED")
-            for device_id in device_ids
+        run = await _queue_run(
+            session,
+            deployment,
+            deployment_version,
+            rule_version,
+            device_ids,
+            body.idempotency_key,
+            "TARGET_RULE",
         )
-        assignment_by_device: dict[str, tuple[int, int]] = {}
-        for start in range(0, len(device_ids), 500):
-            batch = device_ids[start : start + 500]
-            statement = pg_insert(DeviceDeployment).values(
-                [
-                    {
-                        "device_id": device_id,
-                        "deployment_id": deployment.id,
-                        "desired_version_id": deployment_version.id,
-                        "desired_state": "DEPLOYED",
-                        "source": "TARGET_RULE",
-                        "rule_version_id": rule_version.id,
-                        "assignment_generation": 1,
-                    }
-                    for device_id in batch
-                ]
-            )
-            statement = statement.on_conflict_do_update(
-                index_elements=[
-                    DeviceDeployment.device_id,
-                    DeviceDeployment.deployment_id,
-                ],
-                set_={
-                    "desired_version_id": statement.excluded.desired_version_id,
-                    "desired_state": statement.excluded.desired_state,
-                    "source": statement.excluded.source,
-                    "rule_version_id": statement.excluded.rule_version_id,
-                    "assignment_generation": DeviceDeployment.assignment_generation + 1,
-                },
-            ).returning(
-                DeviceDeployment.device_id,
-                DeviceDeployment.id,
-                DeviceDeployment.assignment_generation,
-            )
-            rows = (await session.execute(statement)).all()
-            assignment_by_device.update(
-                {
-                    device_id: (assignment_id, generation)
-                    for device_id, assignment_id, generation in rows
-                }
-            )
-
-        session.add_all(
-            DeploymentExecution(
-                run_id=run.id,
-                device_deployment_id=assignment_by_device[device_id][0],
-                deployment_version_id=deployment_version.id,
-                rule_version_id=rule_version.id,
-                generation=assignment_by_device[device_id][1],
-                content_hash=deployment_version.content_hash,
-                state="QUEUED",
-                trigger_source="TARGET_RULE",
-            )
-            for device_id in device_ids
-        )
-        await session.flush()
-        execution_rows = (
-            await session.execute(
-                select(DeploymentExecution, DeviceDeployment.device_id)
-                .join(
-                    DeviceDeployment,
-                    DeploymentExecution.device_deployment_id == DeviceDeployment.id,
-                )
-                .where(DeploymentExecution.run_id == run.id)
-            )
-        ).all()
-        execution_by_device = {
-            device_id: execution
-            for execution, device_id in execution_rows
-        }
-        session.add_all(
-            DeploymentDispatchJob(
-                execution_id=execution_by_device[device_id].id,
-                device_id=device_id,
-                device_deployment_id=assignment_by_device[device_id][0],
-                expected_generation=assignment_by_device[device_id][1],
-            )
-            for device_id in device_ids
-        )
-        await session.commit()
     except IntegrityError as error:
         await session.rollback()
         existing_row = (
@@ -1152,6 +1179,197 @@ async def create_deployment_run(
         rule,
         rule_version,
     )
+
+
+@deployment_management.get(
+    "/devices/{device_id}/deployments",
+    response_model=list[DeviceDeploymentResponse],
+    dependencies=[_device_read],
+)
+async def list_device_deployments(
+    device_id: str,
+    session: AsyncSession = Depends(get_db),
+):
+    if await session.get(DeviceModel, device_id) is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    rows = (
+        await session.execute(
+            select(
+                DeviceDeployment,
+                Deployment,
+                DeploymentVersion,
+                DeploymentTargetRule.name,
+            )
+            .join(Deployment, DeviceDeployment.deployment_id == Deployment.id)
+            .join(
+                DeploymentVersion,
+                DeviceDeployment.desired_version_id == DeploymentVersion.id,
+            )
+            .outerjoin(
+                DeploymentTargetRuleVersion,
+                DeviceDeployment.rule_version_id == DeploymentTargetRuleVersion.id,
+            )
+            .outerjoin(
+                DeploymentTargetRule,
+                DeploymentTargetRuleVersion.rule_id == DeploymentTargetRule.id,
+            )
+            .where(
+                DeviceDeployment.device_id == device_id,
+                Deployment.deleted_at.is_(None),
+            )
+            .order_by(Deployment.name)
+        )
+    ).all()
+    if not rows:
+        return []
+
+    latest_execution: dict[int, DeploymentExecution] = {}
+    executions = (
+        await session.scalars(
+            select(DeploymentExecution)
+            .where(
+                DeploymentExecution.device_deployment_id.in_(
+                    [assignment.id for assignment, *_ in rows]
+                )
+            )
+            .order_by(DeploymentExecution.triggered_at.desc())
+        )
+    ).all()
+    for execution in executions:
+        latest_execution.setdefault(execution.device_deployment_id, execution)
+
+    versions_by_deployment: dict[int, list[DeviceDeploymentVersionOption]] = {}
+    versions = (
+        await session.scalars(
+            select(DeploymentVersion)
+            .where(
+                DeploymentVersion.deployment_id.in_(
+                    [deployment.id for _, deployment, *__ in rows]
+                )
+            )
+            .order_by(DeploymentVersion.version.desc())
+        )
+    ).all()
+    for version in versions:
+        versions_by_deployment.setdefault(version.deployment_id, []).append(
+            DeviceDeploymentVersionOption(
+                id=version.id,
+                version=version.version,
+                change_note=version.change_note,
+            )
+        )
+
+    return [
+        DeviceDeploymentResponse(
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            deployment_type=deployment.deployment_type,
+            source=assignment.source,
+            rule_name=rule_name,
+            desired_version_id=desired_version.id,
+            desired_version=desired_version.version,
+            state=latest_execution[assignment.id].state
+            if assignment.id in latest_execution
+            else None,
+            last_triggered_at=latest_execution[assignment.id].triggered_at
+            if assignment.id in latest_execution
+            else None,
+            last_run_id=latest_execution[assignment.id].run_id
+            if assignment.id in latest_execution
+            else None,
+            versions=versions_by_deployment.get(deployment.id, []),
+        )
+        for assignment, deployment, desired_version, rule_name in rows
+    ]
+
+
+@deployment_management.post(
+    "/devices/{device_id}/executions",
+    response_model=DeploymentRunResponse,
+    status_code=201,
+    dependencies=[_device_read, _device_deploy],
+)
+async def create_device_deployment_run(
+    device_id: str,
+    body: DeviceDeploymentRunWrite,
+    session: AsyncSession = Depends(get_db),
+):
+    existing_row = (
+        await session.execute(
+            _run_query().where(DeploymentRun.idempotency_key == body.idempotency_key)
+        )
+    ).first()
+    if existing_row is not None:
+        existing, deployment, deployment_version, rule, rule_version = existing_row
+        counts = await _visible_run_counts(session, existing.id, {device_id})
+        if counts is None or deployment_version.id != body.deployment_version_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency key was already used for a different rollout",
+            )
+        return _run_response(
+            existing, deployment, deployment_version, rule, rule_version, counts
+        )
+
+    device = await session.get(DeviceModel, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if device.maintenance_mode:
+        raise HTTPException(
+            status_code=422, detail="The device is in maintenance mode"
+        )
+    deployment_version = await session.get(
+        DeploymentVersion, body.deployment_version_id
+    )
+    if deployment_version is None:
+        raise HTTPException(status_code=404, detail="Deployment version not found")
+    deployment = await session.get(Deployment, deployment_version.deployment_id)
+    if deployment is None or deployment.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Deployment definition not found")
+    if deployment.deployment_type != "IOTEDGE":
+        raise HTTPException(
+            status_code=422,
+            detail="Only IoT Edge deployment definitions can be executed",
+        )
+    assignment = await session.scalar(
+        select(DeviceDeployment).where(
+            DeviceDeployment.device_id == device_id,
+            DeviceDeployment.deployment_id == deployment.id,
+        )
+    )
+    if assignment is None or assignment.rule_version_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail="This deployment is not targeted at the device",
+        )
+    rule_version = await session.get(
+        DeploymentTargetRuleVersion, assignment.rule_version_id
+    )
+    rule = (
+        await session.get(DeploymentTargetRule, rule_version.rule_id)
+        if rule_version is not None
+        else None
+    )
+    if rule_version is None or rule is None:
+        raise HTTPException(status_code=409, detail="Target rule not found")
+
+    try:
+        run = await _queue_run(
+            session,
+            deployment,
+            deployment_version,
+            rule_version,
+            [device_id],
+            body.idempotency_key,
+            "DEVICE",
+        )
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409, detail="Could not create deployment run"
+        ) from error
+    await session.refresh(run)
+    return _run_response(run, deployment, deployment_version, rule, rule_version)
 
 
 def _run_query():
