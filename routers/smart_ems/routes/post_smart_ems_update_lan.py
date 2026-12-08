@@ -1,6 +1,7 @@
 from routers.smart_ems.schemas import LanInterface, SemsUpdateLan
 from smart_ems import SmartEMS, generate_resp_from_device_info
-from exceptions import UnmatchedDependency, InvalidInputError
+from exceptions import UnmatchedDependency
+from routers.smart_ems.config_validation import validate_lan_interface
 from constants import LAN_EDGE_TEMPLATE_VERSIONS
 
 
@@ -43,10 +44,7 @@ async def post_smart_ems_update_lan(device: str, request: SemsUpdateLan):
     def update_interface(if_name: str, interface: LanInterface):
         if_template_name = interface_name_map[if_name]
 
-        # check if at least ip and subnet are set if dhcp is disabled
-        if not interface.dhcp and (interface.ip is None or interface.subnet is None):
-                raise InvalidInputError(f"for static network configuration of {if_name} at least valid values for "
-                                        f"ip and subnet ar needed", 400)
+        validate_lan_interface(if_name, interface)
 
         # configure interface
         if interface.dhcp:

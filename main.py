@@ -14,6 +14,7 @@ from auth import validate_jwt, ensure_user_exists, SWAGGER_CLIENT_ID, refresh_jw
 from contextlib import asynccontextmanager
 from constants import (
     DEVICE_CACHE_INTERVAL,
+    DEVICE_CONFIG_RECONCILE_INTERVAL,
     IOT_HUB_NAME,
     CORS_ALLOWED_ORIGINS,
     VERSION,
@@ -31,6 +32,7 @@ from db.migration import run_migrations
 from extensions import hydrate_all_routes, setup_extensions, start_side_apps
 from periodic_task import create_periodic_task
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
+from routers.smart_ems.device_config.task_processor import process_pending_config_applies
 from routers.smart_ems.password_renewal_task_processor import (
     process_password_renewal_tasks,
 )
@@ -135,6 +137,16 @@ async def lifespan(_: FastAPI):
                 func=process_password_renewal_tasks,
                 interval=(30 * 60),  # every 30 minutes,
                 initial_delay=60,  # initial delay of 1 minute
+            )
+        )
+    )
+
+    background_tasks.add(
+        asyncio.create_task(
+            create_periodic_task(
+                func=process_pending_config_applies,
+                interval=DEVICE_CONFIG_RECONCILE_INTERVAL,
+                initial_delay=90,
             )
         )
     )

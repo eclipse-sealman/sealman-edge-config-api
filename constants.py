@@ -49,6 +49,8 @@ SEMS_LOOKUP_INTERVAL = os.getenv("SEMS_LOOKUP_INTERVAL")
 DEVICE_CACHE_INTERVAL = int(
     os.getenv("DEVICE_CACHE_INTERVAL", "60")
 )  # in seconds, default 1 minute
+# how often the background job checks if devices have applied their activated configuration
+DEVICE_CONFIG_RECONCILE_INTERVAL = int(os.getenv("DEVICE_CONFIG_RECONCILE_INTERVAL", "60"))  # in seconds
 
 # Authentication Provider Configuration
 _auth_provider = os.getenv("AUTHENTICATION_PROVIDER", "keycloak").lower()
