@@ -2,15 +2,14 @@ import re
 from helper import DeviceInfo, TemplateVariables
 from smart_ems import SmartEMS, generate_resp_from_device_info
 from exceptions import SEMSError
+from routers.smart_ems.config_validation import validate_port_forwarding_rules
 from routers.smart_ems.schemas import PortForwardingConfig
-
 
 
 async def post_smart_ems_config_portforwarding(device: str, config: PortForwardingConfig):
     rules = config.get_rules()
 
-    if len(rules) > 10:
-        raise SEMSError("maximum of 10 port forwarding rules allowed", status_code=400)
+    validate_port_forwarding_rules(rules)
 
     device_by_serial = await SmartEMS.get_device_by_serial(device)
     device_info = DeviceInfo(device_by_serial)
@@ -26,22 +25,6 @@ async def post_smart_ems_config_portforwarding(device: str, config: PortForwardi
     ]
     for key in keys_to_remove:
         del device_variables_dict[key]
-
-    seen_names = set()
-    seen_interface_ports = set()
-
-    for rule in rules:
-        if rule.name in seen_names:
-            raise SEMSError("duplicate port forwarding rule names are not allowed", status_code=400)
-        seen_names.add(rule.name)
-
-        key = f"{rule.interface}:{rule.srcPort}"
-        if key in seen_interface_ports:
-            raise SEMSError(
-                f"duplicate port forwarding for interface {rule.interface} and port {rule.srcPort}",
-                status_code=400
-            )
-        seen_interface_ports.add(key)
 
     for i, rule in enumerate(rules, start=1):
         name_key = f"pfwd_name_{i}"

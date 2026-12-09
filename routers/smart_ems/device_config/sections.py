@@ -1,0 +1,142 @@
+"""The device configuration sections which are saved as desired state and applied together.
+
+A section converts between the API payload (the existing request models), a normalized dict which is stored in
+the DB and compared, and SEMS. Reading and writing SEMS reuses the existing SEMS routes, so a section is
+written exactly like before the desired/current state existed."""
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar, Dict
+
+from routers.smart_ems.config_validation import (
+    validate_lan_interface, validate_nat_config, validate_port_forwarding_rules,
+)
+from routers.smart_ems.routes.get_smart_ems_config_nat import get_smart_ems_config_nat
+from routers.smart_ems.routes.get_smart_ems_config_portforwarding import get_smart_ems_config_portforwarding
+from routers.smart_ems.routes.get_smart_ems_lan import get_smart_ems_lan
+from routers.smart_ems.routes.post_smart_ems_config_nat import post_smart_ems_config_nat
+from routers.smart_ems.routes.post_smart_ems_config_portforwarding import post_smart_ems_config_portforwarding
+from routers.smart_ems.routes.post_smart_ems_update_lan import post_smart_ems_update_lan
+from routers.smart_ems.schemas import LanInterface, NatConfig, PortForwardingConfig, SemsUpdateLan
+
+LAN_INTERFACES = ("lan2", "lan3")  # lan1 can't be configured
+
+
+class ConfigSection(ABC):
+    name: ClassVar[str]
+    # path of a list in the section config -> field identifying its rows (see diff.py)
+    list_keys: ClassVar[Dict[str, str]] = {}
+
+    @abstractmethod
+    def normalize(self, payload: Any) -> Dict[str, Any]:
+        """API payload (or the model parsed from SEMS) -> config as it is stored and compared."""
+
+    @abstractmethod
+    async def read(self, device: str) -> Dict[str, Any]:
+        """The normalized config which is currently set in SEMS."""
+
+    @abstractmethod
+    async def write(self, device: str, config: Dict[str, Any]) -> None:
+        """Write a normalized config to SEMS. Raises if SEMS doesn't accept it."""
+
+    def validate(self, config: Dict[str, Any], full_config: Dict[str, Any]) -> None:
+        """Raise if `config` can't be written. `full_config` holds all sections as they would be after the save."""
+
+    def merge(self, existing: Dict[str, Any], saved: Dict[str, Any]) -> Dict[str, Any]:
+        """The desired config after saving `saved` on top of the `existing` desired config."""
+        return saved
+
+    def delta(self, target: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
+        """The part of `target` which has to be written to turn `other` into `target`."""
+        return target
+
+
+class LanSection(ConfigSection):
+    name = "lan"
+
+    @staticmethod
+    def _normalize_interface(interface: LanInterface) -> Dict[str, Any]:
+        if interface.dhcp:
+            return {"dhcp": True}
+        config: Dict[str, Any] = {"dhcp": False}
+        if interface.ip is not None:
+            config["ip"] = str(interface.ip)
+        if interface.subnet is not None:
+            config["subnet"] = interface.subnet
+        if interface.gw is not None:
+            config["gw"] = str(interface.gw)
+        if interface.dns is not None:
+            config["dns"] = str(interface.dns)
+        return config
+
+    def normalize(self, payload: SemsUpdateLan) -> Dict[str, Any]:
+        return {
+            name: self._normalize_interface(interface)
+            for name in LAN_INTERFACES
+            if (interface := getattr(payload, name)) is not None
+        }
+
+    async def read(self, device: str) -> Dict[str, Any]:
+        interfaces = (await get_smart_ems_lan(device))["interfaceConfig"]
+        return self.normalize(SemsUpdateLan(**{
+            name: LanInterface.model_validate(interfaces[name]) for name in LAN_INTERFACES if name in interfaces
+        }))
+
+    async def write(self, device: str, config: Dict[str, Any]) -> None:
+        await post_smart_ems_update_lan(device, SemsUpdateLan.model_validate(config))
+
+    def validate(self, config: Dict[str, Any], full_config: Dict[str, Any]) -> None:
+        update = SemsUpdateLan.model_validate(config)
+        for name in LAN_INTERFACES:
+            interface = getattr(update, name)
+            if interface is not None:
+                validate_lan_interface(name, interface)
+
+    def merge(self, existing: Dict[str, Any], saved: Dict[str, Any]) -> Dict[str, Any]:
+        # a save may contain only some of the interfaces
+        return {**existing, **saved}
+
+    def delta(self, target: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
+        return {name: interface for name, interface in target.items() if other.get(name) != interface}
+
+
+class NatSection(ConfigSection):
+    name = "nat"
+    list_keys = {"nat_rules": "name"}
+
+    def normalize(self, payload: NatConfig) -> Dict[str, Any]:
+        # rules of a disabled NAT are not written to SEMS
+        rules = payload.model_dump(mode="json")["nat_rules"] if payload.nat_enabled else []
+        return {"nat_enabled": payload.nat_enabled, "nat_rules": rules}
+
+    async def read(self, device: str) -> Dict[str, Any]:
+        return self.normalize(await get_smart_ems_config_nat(device))
+
+    async def write(self, device: str, config: Dict[str, Any]) -> None:
+        await post_smart_ems_config_nat(device, NatConfig.model_validate(config))
+
+    def validate(self, config: Dict[str, Any], full_config: Dict[str, Any]) -> None:
+        # same check as on the SEMS write, which validates against the LAN3 address configured in SEMS
+        lan3 = (full_config.get("lan") or {}).get("lan3") or {}
+        validate_nat_config(NatConfig.model_validate(config), lan3.get("ip", ""), lan3.get("subnet", ""))
+
+
+class PortForwardingSection(ConfigSection):
+    name = "port_forwarding"
+    list_keys = {"rules": "name"}
+
+    def normalize(self, payload: PortForwardingConfig) -> Dict[str, Any]:
+        return {"rules": payload.model_dump(mode="json")["rules"] or []}
+
+    async def read(self, device: str) -> Dict[str, Any]:
+        return self.normalize(await get_smart_ems_config_portforwarding(device))
+
+    async def write(self, device: str, config: Dict[str, Any]) -> None:
+        await post_smart_ems_config_portforwarding(device, PortForwardingConfig.model_validate(config))
+
+    def validate(self, config: Dict[str, Any], full_config: Dict[str, Any]) -> None:
+        validate_port_forwarding_rules(PortForwardingConfig.model_validate(config).get_rules())
+
+
+# The order is the order in which the sections are written to SEMS: NAT is validated against the LAN3 address.
+SECTIONS: Dict[str, ConfigSection] = {
+    section.name: section for section in (LanSection(), NatSection(), PortForwardingSection())
+}

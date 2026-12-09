@@ -117,6 +117,11 @@ class BlobError(APIError):
     def __init__(self, msg, status_code):
         APIError.__init__(self, msg, status_code)
 
+class DeviceConfigError(APIError):
+    def __init__(self, msg, status_code):
+        APIError.__init__(self, msg, status_code)
+
+
 class ConfigGenerationError(APIError):
     def __init__(self, msg, status_code):
         APIError.__init__(self, msg, status_code)

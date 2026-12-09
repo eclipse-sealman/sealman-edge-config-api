@@ -42,6 +42,8 @@ SEMS_LOOKUP_INTERVAL = os.getenv("SEMS_LOOKUP_INTERVAL")
 DEVICE_CACHE_INTERVAL = int(
     os.getenv("DEVICE_CACHE_INTERVAL", "60")
 )  # in seconds, default 1 minute
+# how often the background job checks if devices have applied their activated configuration
+DEVICE_CONFIG_RECONCILE_INTERVAL = int(os.getenv("DEVICE_CONFIG_RECONCILE_INTERVAL", "60"))  # in seconds
 
 # Authentication Provider Configuration
 _auth_provider = os.getenv("AUTHENTICATION_PROVIDER", "keycloak").lower()
@@ -148,3 +150,6 @@ EXTENSIONS_FIELD_API_PORT = int(os.getenv("EXTENSIONS_FIELD_API_PORT", "8501"))
 EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST = os.getenv("EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST", "")
 # Maximum lifetime of an extension asset session (also capped by the login JWT's expiry).
 EXTENSIONS_ASSET_SESSION_TTL_SECONDS = int(os.getenv("EXTENSIONS_ASSET_SESSION_TTL_SECONDS", "600"))
+
+
+LAN_EDGE_TEMPLATE_VERSIONS=os.getenv("LAN_EDGE_TEMPLATE_VERSIONS", "")
