@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import text
 
 from db.models.device import Device
+from db.models.device_template import DeviceTemplateVariable
 from db.repos.device_config_state import DeviceConfigStateRepository
 from exceptions import SEMSError
 from routers.smart_ems.device_config import service
@@ -80,7 +81,6 @@ def sems(monkeypatch):
         monkeypatch.setattr(section, "write", fake.writer(name))
     monkeypatch.setattr(SmartEMS, "get_firmware_update_status", fake.status)
     monkeypatch.setattr(SmartEMS, "get_device_by_serial", fake.device)
-    monkeypatch.setattr(service, "SEMS_LOOKUP_INTERVAL", "3600")
     service._last_seen_cache.clear()
     monkeypatch.setattr(service, "post_device_cmd_smartems_check", fake.check)
     # no throttling between two checks of the same device
@@ -190,7 +190,9 @@ async def test_activate_writes_the_changed_sections_and_waits_for_the_device(cli
     assert (await client.post(f"{BASE}/activate")).status_code == 409
 
 
-async def test_countdown_is_the_last_contact_of_the_device_plus_its_interval(client, device, sems):
+async def test_countdown_is_the_last_contact_of_the_device_plus_its_interval(client, device, sems, db_session):
+    db_session.add(DeviceTemplateVariable(variable_name="sems_polling_interval", variable_value="1800"))
+    await db_session.commit()
     assert (await state(client))["apply"]["next_poll_at"] is None
     await save_rule(client)
     assert (await state(client))["apply"]["next_poll_at"] is None
@@ -198,11 +200,15 @@ async def test_countdown_is_the_last_contact_of_the_device_plus_its_interval(cli
     body = (await client.post(f"{BASE}/activate")).json()
 
     apply = body["apply"]
-    assert apply["poll_interval_seconds"] == 3600
+    assert apply["poll_interval_seconds"] == 1800
     assert datetime.fromisoformat(apply["last_seen_at"]) == sems.last_seen
-    assert datetime.fromisoformat(apply["next_poll_at"]) == sems.last_seen + timedelta(seconds=3600)
+    assert datetime.fromisoformat(apply["next_poll_at"]) == sems.last_seen + timedelta(seconds=1800)
     # every response keeps the countdown, e.g. a save while applying
     assert (await save_rule(client, srcPort=6000))["apply"]["next_poll_at"] == apply["next_poll_at"]
+
+
+async def test_poll_interval_defaults_to_the_template_default_without_the_variable(client, device, sems):
+    assert (await state(client))["apply"]["poll_interval_seconds"] == 600
 
 
 async def test_late_device_has_a_countdown_in_the_past(client, device, sems):

@@ -10,9 +10,10 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from constants import SEMS_LOOKUP_INTERVAL
+from bootstrap.template_defaults import read_template_defaults
 from db.models.device_config_state import ConfigApplyStatus, DeviceConfigState
 from db.repos.device_config_state import DeviceConfigStateRepository
+from db.repos.device_template import DeviceTemplateRepository
 from exceptions import DeviceConfigError
 from routers.cmd_proxy.routes.post_device_cmd_smartems_check import post_device_cmd_smartems_check
 from smart_ems import SmartEMS
@@ -35,7 +36,9 @@ COMMAND_CLOCK_SKEW = timedelta(seconds=10)
 COMMAND_FAILED_STATUSES = {"error", "critical", "expired"}
 # SEMS command which sends the configuration to the device (others: get_config, update_firmware)
 CONFIG_COMMAND_NAME = "update_config"
-DEFAULT_POLL_INTERVAL_SECONDS = 3600
+# platform variable (Global Device Settings) with the interval in seconds in which devices contact SEMS
+POLL_INTERVAL_VARIABLE = "sems_polling_interval"
+DEFAULT_POLL_INTERVAL_SECONDS = 600
 # the UI polls the state every few seconds, SEMS is asked for the last contact of a device at most this often
 LAST_SEEN_CACHE_TTL = timedelta(seconds=30)
 _last_seen_cache: Dict[str, Tuple[datetime, Optional[datetime]]] = {}
@@ -57,15 +60,21 @@ def _changed_sections(current: Dict[str, Any], desired: Dict[str, Any]) -> List[
     return [name for name in SECTIONS if _section_changes(name, current, desired)]
 
 
-def poll_interval_seconds() -> int:
-    """How often the device contacts SEMS (and with that applies a scheduled config)."""
-    try:
-        return int(SEMS_LOOKUP_INTERVAL)
-    except (TypeError, ValueError):
-        return DEFAULT_POLL_INTERVAL_SECONDS
+async def poll_interval_seconds(template_repo: DeviceTemplateRepository) -> int:
+    """How often the device contacts SEMS (and with that applies a scheduled config): the platform variable,
+    else the default of the SEMS config template."""
+    variables = await template_repo.get_template_variables()
+    for value in (variables.get(POLL_INTERVAL_VARIABLE), read_template_defaults().get(POLL_INTERVAL_VARIABLE)):
+        try:
+            seconds = int(str(value).strip())
+        except ValueError:
+            continue
+        if seconds > 0:
+            return seconds
+    return DEFAULT_POLL_INTERVAL_SECONDS
 
 
-def build_state(device: str, row: DeviceConfigState,
+def build_state(device: str, row: DeviceConfigState, interval: int,
                 last_seen_at: Optional[datetime] = None) -> DeviceConfigStateResponse:
     desired = row.desired_config or {}
     current = row.current_config or {}
@@ -90,7 +99,6 @@ def build_state(device: str, row: DeviceConfigState,
     else:
         state = "unapplied_changes" if changed_sections else "up_to_date"
 
-    interval = poll_interval_seconds()
     has_newer_changes = False
     next_poll_at = None
     if status == ConfigApplyStatus.APPLYING.value:
@@ -132,10 +140,11 @@ async def _device_last_seen(device: str) -> Optional[datetime]:
     return last_seen
 
 
-async def _state(device: str, row: DeviceConfigState) -> DeviceConfigStateResponse:
+async def _state(device: str, row: DeviceConfigState,
+                 template_repo: DeviceTemplateRepository) -> DeviceConfigStateResponse:
     """The state of the device. While applying it includes when the device contacts SEMS next."""
     last_seen = await _device_last_seen(device) if row.apply_status == ConfigApplyStatus.APPLYING.value else None
-    return build_state(device, row, last_seen)
+    return build_state(device, row, await poll_interval_seconds(template_repo), last_seen)
 
 
 async def read_all_sections(device: str) -> Dict[str, Any]:
@@ -191,8 +200,8 @@ async def _rollback(device: str, names: List[str], current: Dict[str, Any],
     return not errors, "; ".join(errors) or None
 
 
-async def save_section(device: str, name: str, payload: Any,
-                       repo: DeviceConfigStateRepository) -> SaveDesiredConfigResponse:
+async def save_section(device: str, name: str, payload: Any, repo: DeviceConfigStateRepository,
+                       template_repo: DeviceTemplateRepository) -> SaveDesiredConfigResponse:
     row = await ensure_state(device, repo)
     section = SECTIONS[name]
 
@@ -206,19 +215,20 @@ async def save_section(device: str, name: str, payload: Any,
                                                                                     row.desired_config):
         # the user took back everything which failed -> nothing left to retry
         row = await repo.reset_failure(device)
-    return SaveDesiredConfigResponse(saved_section=name, **(await _state(device, row)).model_dump())
+    return SaveDesiredConfigResponse(saved_section=name, **(await _state(device, row, template_repo)).model_dump())
 
 
-async def get_state(device: str, repo: DeviceConfigStateRepository) -> DeviceConfigStateResponse:
+async def get_state(device: str, repo: DeviceConfigStateRepository,
+                    template_repo: DeviceTemplateRepository) -> DeviceConfigStateResponse:
     row = await ensure_state(device, repo)
     if row.apply_status == ConfigApplyStatus.APPLYING.value:
         await reconcile(device, repo)
         row = await ensure_state(device, repo)
-    return await _state(device, row)
+    return await _state(device, row, template_repo)
 
 
-async def activate(device: str, repo: DeviceConfigStateRepository, auth_context: Any,
-                   apply_now: bool = False) -> ActivateConfigResponse:
+async def activate(device: str, repo: DeviceConfigStateRepository, template_repo: DeviceTemplateRepository,
+                   auth_context: Any, apply_now: bool = False) -> ActivateConfigResponse:
     row = await ensure_state(device, repo)
     changed = _changed_sections(row.current_config, row.desired_config)
     if not changed:
@@ -255,18 +265,19 @@ async def activate(device: str, repo: DeviceConfigStateRepository, auth_context:
             logger.warning(f"Could not trigger the config apply on device {device}: {ex}")
             apply_now_error = str(ex)
 
-    state = await _state(device, await ensure_state(device, repo))
+    state = await _state(device, await ensure_state(device, repo), template_repo)
     return ActivateConfigResponse(apply_now_triggered=apply_now_triggered, apply_now_error=apply_now_error,
                                   **state.model_dump())
 
 
-async def apply_now(device: str, repo: DeviceConfigStateRepository, auth_context: Any) -> DeviceConfigStateResponse:
+async def apply_now(device: str, repo: DeviceConfigStateRepository, template_repo: DeviceTemplateRepository,
+                    auth_context: Any) -> DeviceConfigStateResponse:
     """Let the device apply the activated config right away instead of at its next poll."""
     row = await ensure_state(device, repo)
     if row.apply_status != ConfigApplyStatus.APPLYING.value or row.apply_written_at is None:
         raise DeviceConfigError("there is no activated configuration waiting to be applied", 409)
     await post_device_cmd_smartems_check(device, auth_context)
-    return await _state(device, await ensure_state(device, repo))
+    return await _state(device, await ensure_state(device, repo), template_repo)
 
 
 def _parse_sems_time(value: Any) -> Optional[datetime]:

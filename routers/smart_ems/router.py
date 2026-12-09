@@ -4,6 +4,7 @@ from authorization.permission_types import Device, Platform
 from fastapi import Depends
 
 from db.repos.device_config_state import DeviceConfigStateRepository
+from db.repos.device_template import DeviceTemplateRepository
 from db.repos.password_renewal_task import PasswordRenewalTaskRepository
 from db.session import get_repository
 from routers.base_api_router import BaseAPIRouter
@@ -116,24 +117,27 @@ async def get_port_forwarding(device: str,
                response_model_exclude_none=False)
 async def get_device_config_state(device: str,
                                   repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                                  template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                                   _=Depends(ABACPermissionCheck(Device.READ))):
-    return await device_config.get_state(device, repo)
+    return await device_config.get_state(device, repo, template_repo)
 
 
 @smart_ems.put("/{device}/smartems/config/desired/lan", response_model=SaveDesiredConfigResponse, tags=["Smart-EMS"],
                response_model_exclude_none=False)
 async def save_desired_lan(device: str, lan_interface_conf: SemsUpdateLan,
                            repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                           template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                            _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
-    return await device_config.save_section(device, "lan", lan_interface_conf, repo)
+    return await device_config.save_section(device, "lan", lan_interface_conf, repo, template_repo)
 
 
 @smart_ems.put("/{device}/smartems/config/desired/nat", response_model=SaveDesiredConfigResponse, tags=["Smart-EMS"],
                response_model_exclude_none=False)
 async def save_desired_nat(device: str, nat_config: NatConfig,
                            repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                           template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                            _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
-    return await device_config.save_section(device, "nat", nat_config, repo)
+    return await device_config.save_section(device, "nat", nat_config, repo, template_repo)
 
 
 @smart_ems.put("/{device}/smartems/config/desired/port-forwarding", response_model=SaveDesiredConfigResponse,
@@ -141,21 +145,24 @@ async def save_desired_nat(device: str, nat_config: NatConfig,
                response_model_exclude_none=False)
 async def save_desired_port_forwarding(device: str, config: PortForwardingConfig,
                                        repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                                       template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                                        _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
-    return await device_config.save_section(device, "port_forwarding", config, repo)
+    return await device_config.save_section(device, "port_forwarding", config, repo, template_repo)
 
 
 @smart_ems.post("/{device}/smartems/config/activate", response_model=ActivateConfigResponse, tags=["Smart-EMS"],
                 response_model_exclude_none=False)
 async def activate_device_config(device: str, apply_now: bool = False,
                                  repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                                 template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                                  auth_context=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
-    return await device_config.activate(device, repo, auth_context, apply_now)
+    return await device_config.activate(device, repo, template_repo, auth_context, apply_now)
 
 
 @smart_ems.post("/{device}/smartems/config/apply-now", response_model=DeviceConfigStateResponse, tags=["Smart-EMS"],
                 response_model_exclude_none=False)
 async def apply_device_config_now(device: str,
                                   repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                                  template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                                   auth_context=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
-    return await device_config.apply_now(device, repo, auth_context)
+    return await device_config.apply_now(device, repo, template_repo, auth_context)

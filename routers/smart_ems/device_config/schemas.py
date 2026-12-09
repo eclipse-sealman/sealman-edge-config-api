@@ -41,7 +41,7 @@ class ApplyInfo(BaseModel):
     written_at: Optional[datetime] = None
     # last time the device contacted SEMS (only while applying; None if SEMS can't be reached)
     last_seen_at: Optional[datetime] = None
-    # how often the device contacts SEMS (SEMS_LOOKUP_INTERVAL)
+    # how often the device contacts SEMS (platform variable sems_polling_interval)
     poll_interval_seconds: int
     # last_seen_at + poll interval = when the device applies the config -> countdown. It lies in the past if the
     # device is late or offline.
