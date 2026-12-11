@@ -24,10 +24,15 @@ class Extension(Base):
     internal_key_created_at = Column(TIMESTAMP(timezone=True), nullable=True)
     internal_key_rotated_at = Column(TIMESTAMP(timezone=True), nullable=True)
     ui = Column(JSONB, nullable=True)
+    # Core permissions the extension holds when it calls core with its internal key.
+    core_permissions = Column(JSONB, nullable=False, server_default="[]")
     created_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
         TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+    # The internal app finds the calling extension by this hash.
+    __table_args__ = (Index("uq_extensions_internal_key_hash", "internal_key_hash", unique=True),)
 
 
 class ExtensionUpstream(Base):

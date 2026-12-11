@@ -264,6 +264,9 @@ class ExtensionRegistration(ManifestModel):
     actions: List[ActionSpec] = Field(default_factory=list)
     routes: List[RouteSpec]
     ui: Optional[ExtensionUi] = None
+    # Core permissions the extension holds when it calls core on the internal app with its
+    # X-Internal-Key. registry.py checks each one against the grantable list.
+    core_permissions: List[str] = Field(default_factory=list)
 
 
 class RouteDetail(RouteSpec):

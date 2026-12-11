@@ -24,6 +24,7 @@ from jsonschema.exceptions import SchemaError
 
 from db.repos.extension import ExtensionActionConflictError, ExtensionRepository
 from authorization.abac_permission_check import evaluate_permission
+from authorization.grants import EXTENSION_GRANTABLE_PERMISSIONS
 from db.repos.role import RoleRepository
 from exceptions import APIError
 
@@ -146,6 +147,10 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
         seen_actions.add(action.name)
     if duplicate_actions:
         raise APIError(f"Duplicate action names in manifest: {sorted(duplicate_actions)}", 422)
+
+    for permission in registration.core_permissions:
+        if permission not in EXTENSION_GRANTABLE_PERMISSIONS:
+            raise APIError(f"core_permissions: '{permission}' cannot be granted to an extension", 422)
 
     _validate_ui(registration)
 
@@ -512,6 +517,7 @@ async def _build_detail(extension_repo: ExtensionRepository, name: str) -> Exten
         actions=actions,
         routes=routes,
         ui=ext.get("ui"),
+        core_permissions=ext.get("core_permissions") or [],
         enabled=ext["enabled"],
         internal_key_created_at=ext.get("internal_key_created_at"),
         internal_key_rotated_at=ext.get("internal_key_rotated_at"),
@@ -543,6 +549,7 @@ async def register_extension(
             await extension_repo.create_extension(registration.name, registration.description, registration.schema_version)
             internal_key = generate_key()
             await extension_repo.set_internal_key_hash(registration.name, hash_key(internal_key))
+            await extension_repo.set_core_permissions(registration.name, registration.core_permissions)
             await extension_repo.set_ui(registration.name, _ui_to_row(registration))
             await _enroll_actions(extension_repo, registration)
             await extension_repo.replace_upstreams_and_routes(registration.name, upstreams, routes)
@@ -592,6 +599,7 @@ async def replace_extension(
             if existing["enabled"]:
                 await _check_replace_conflicts(extension_repo, name, registration.ui)
             await extension_repo.set_description(name, registration.description)
+            await extension_repo.set_core_permissions(name, registration.core_permissions)
             await extension_repo.set_ui(name, _ui_to_row(registration))
             await extension_repo.set_schema_version(name, registration.schema_version)
             # A route's required_action FK depends on the action row already existing.
