@@ -223,3 +223,29 @@ async def client(
         yield ac
 
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def internal_client(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """
+    Yield an ``httpx.AsyncClient`` on the internal extension app, where callers
+    authenticate with ``X-Internal-Key``.
+
+    Depends on ``client`` so that ``main`` is imported and the core routes are mounted.
+    Only ``get_db`` is overridden, and only that override is removed afterwards: the
+    app's own ``validate_jwt`` override is its key check and must stay in place.
+    """
+    from db.session import get_db
+    from extensions.setup import internal_app
+
+    async def _override_get_db():
+        yield db_session
+
+    internal_app.dependency_overrides[get_db] = _override_get_db
+    transport = httpx.ASGITransport(app=internal_app, raise_app_exceptions=True)
+    async with httpx.AsyncClient(transport=transport, base_url="http://internal") as ac:
+        yield ac
+    internal_app.dependency_overrides.pop(get_db, None)

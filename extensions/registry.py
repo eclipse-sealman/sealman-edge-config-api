@@ -29,6 +29,7 @@ from db.repos.role import RoleRepository
 from exceptions import APIError
 
 from . import body_validation, health, signature
+from .core_access import CORE_PREFIX
 from .schemas import (
     ExtensionDetail,
     ExtensionHealthCheckResult,
@@ -186,6 +187,13 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
         if route.visibility == "public" and upstream.type == "iotedge" and not route.scoped:
             raise APIError(
                 f"Public iotedge route '{route.path}' must be scoped so ABAC checks the target device", 422
+            )
+
+        if route.visibility == "internal" and (
+            route.path == CORE_PREFIX or route.path.startswith(f"{CORE_PREFIX}/")
+        ):
+            raise APIError(
+                f"Internal route '{route.path}' is under '{CORE_PREFIX}', which core uses on the internal app", 422
             )
 
         if route.visibility == "device":

@@ -11,11 +11,11 @@ import hashlib
 import json
 import logging
 from collections import defaultdict
-from typing import DefaultDict, List, Optional
+from typing import DefaultDict, List, Optional, Sequence
 from uuid import UUID
 
 import uvicorn
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 
 from auth import validate_jwt
 from authorization.abac_permission_check import ABACPermissionCheck
@@ -37,6 +37,7 @@ from routers.base_api_router import BaseAPIRouter
 from periodic_task import create_periodic_task
 
 from . import registry, runtime
+from .core_access import mount_core_routes
 from .assets import asset_app, cleanup_asset_sessions
 from .schemas import (
     DeviceKeyInfo,
@@ -398,12 +399,14 @@ async def _build_persisted_routes(extension_repo: ExtensionRepository, name: str
     return runtime.build_routes(_public_app, internal_app, field_app, name, upstreams, routes)
 
 
-def setup_extensions(app: FastAPI) -> None:
+def setup_extensions(app: FastAPI, core_routers: Sequence[APIRouter]) -> None:
     """Mounts the static /extensions management API and the authenticated /ext-ui asset
-    application onto the public app."""
+    application onto the public app, and the core routers onto the internal app, where
+    extensions call them with their internal key."""
     global _public_app
     _public_app = app
     app.include_router(_build_management_router())
+    mount_core_routes(internal_app, core_routers)
     app.mount("/ext-ui", asset_app, name="ext-ui")
 
 

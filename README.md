@@ -176,7 +176,9 @@ Alongside the public app, the extension system starts two additional,
 independent fastapi apps:
 
 - **internal** (`EXTENSIONS_INTERNAL_API_HOST`/`PORT`, default `127.0.0.1:8500`):
-  service-to-service routes, authenticated with `X-Internal-Key`.
+  service-to-service routes, authenticated with `X-Internal-Key`. An extension also calls
+  the core API here, under the prefix `/core` (for example `GET /core/devices/with-data`),
+  with the same key. See "Extension calls to core" below.
 - **field ingress** (`EXTENSIONS_FIELD_API_HOST`/`PORT`, default `127.0.0.1:8501`):
   `device` routes called by edge modules, authenticated with a per-extension,
   per-device `X-Device-Key` (issued via `POST /extensions/{name}/device-keys`).
@@ -190,6 +192,30 @@ key: only one key per extension/device is active. Revoke a specific record throu
 `DELETE /extensions/{name}/device-keys/by-id/{key_id}`; the existing device-based
 revoke route remains supported. Revoked credentials are rejected immediately.
 History is removed with its owning device or extension.
+
+### Extension calls to core
+
+An extension does not need a service account in the identity provider to call core. Its
+manifest declares the core permissions it needs:
+
+```json
+"core_permissions": ["device.read", "device.endpoint.read"]
+```
+
+On the internal app, the extension's `X-Internal-Key` replaces the user token, and the
+usual permission checks run with the declared permissions. A missing or unknown key, or
+a disabled extension, gets 401. A permission that the manifest does not declare gets 403.
+A key rotation, a disable, or a manifest replace takes effect on the next call.
+
+- All core routers (`CORE_ROUTERS` in `main.py`) are mounted under `/core`, but only the
+  routes that have a permission check. The `/extensions` management API is not mounted.
+- A manifest can declare only the permissions in `EXTENSION_GRANTABLE_PERMISSIONS`
+  (`authorization/grants.py`): `device.read` and `device.endpoint.read`. This list is the
+  only gate: a permission added to it opens every core route that checks that permission.
+- An extension is never an administrator, has no device scope (it sees all devices), and
+  has no user row. Audit entries name it `extension:<name>`.
+- `X-Internal-Key` is ignored on the public app and on the field-ingress app.
+- An extension's own `internal` routes must not be under `/core`.
 
 Set `EXTENSIONS_ENABLED=false` to disable extensions completely. The
 `/extensions` management API and the `/ext-ui` asset application are not registered,

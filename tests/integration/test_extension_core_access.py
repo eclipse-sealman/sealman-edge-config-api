@@ -1,5 +1,13 @@
 """Extensions call core routes on the internal app with their X-Internal-Key."""
+import pytest
+from sqlalchemy import select
+
+from db.models.device import Device
+from tests.integration.test_abac_authorization import AbacFixtures
 from tests.integration.test_extensions_management_routes import _sample_registration, _unique_name
+
+BOTH = ["device.read", "device.endpoint.read"]
+WITH_DATA = "/core/devices/with-data?device_field=core_key"
 
 
 def _manifest(name: str, core_permissions: list) -> dict:
@@ -18,3 +26,68 @@ async def test_replace_changes_the_stored_permissions(client):
     assert created.json()["core_permissions"] == ["device.read", "device.endpoint.read"]
     assert (await client.put(f"/extensions/{name}", json=_manifest(name, ["device.read"]))).status_code == 200
     assert (await client.get(f"/extensions/{name}")).json()["core_permissions"] == ["device.read"]
+
+
+@pytest.fixture
+async def device(db_session):
+    await AbacFixtures(db_session).setup(devices={"core-key-device": {"core_key": "x"}})
+
+
+async def _enabled(client, core_permissions: list) -> tuple:
+    """Registers and enables an extension; returns its name and its internal key."""
+    name = _unique_name("core_access")
+    created = await client.post("/extensions", json=_manifest(name, core_permissions))
+    assert created.status_code == 201
+    assert (await client.post(f"/extensions/{name}/enable")).status_code == 200
+    return name, created.json()["internal_key"]
+
+
+async def test_extension_reads_devices_until_a_permission_is_removed(client, internal_client, device):
+    name, key = await _enabled(client, BOTH)
+    headers = {"X-Internal-Key": key}
+    response = await internal_client.get(WITH_DATA, headers=headers)
+    assert response.status_code == 200
+    assert [item["device_id"] for item in response.json()["items"]] == ["core-key-device"]
+    # a router other than `devices`: all routers are mounted
+    assert (await internal_client.get("/core/device-types", headers=headers)).status_code == 200
+
+    assert (await client.put(f"/extensions/{name}", json=_manifest(name, ["device.read"]))).status_code == 200
+    assert (await internal_client.get(WITH_DATA, headers=headers)).status_code == 403
+
+
+async def test_bad_key_or_disabled_extension_is_refused(client, internal_client):
+    name, key = await _enabled(client, BOTH)
+    assert (await internal_client.get(WITH_DATA, headers={"Authorization": "Bearer user-token"})).status_code == 401
+    assert (await internal_client.get(WITH_DATA, headers={"X-Internal-Key": "unknown"})).status_code == 401
+    assert (await client.post(f"/extensions/{name}/disable")).status_code == 200
+    assert (await internal_client.get(WITH_DATA, headers={"X-Internal-Key": key})).status_code == 401
+
+
+async def test_key_cannot_write(client, internal_client, device, db_session):
+    _, key = await _enabled(client, BOTH)
+    response = await internal_client.delete("/core/devices/core-key-device", headers={"X-Internal-Key": key})
+    assert response.status_code == 403
+    found = await db_session.execute(select(Device).where(Device.device_id == "core-key-device"))
+    assert found.scalar_one_or_none() is not None
+
+
+async def test_management_api_is_not_on_the_internal_app(client, internal_client):
+    _, key = await _enabled(client, BOTH)
+    for path in ("/core/extensions", "/extensions"):
+        assert (await internal_client.get(path, headers={"X-Internal-Key": key})).status_code == 404
+
+
+async def test_key_is_not_a_login_on_the_public_app(client):
+    from auth import validate_jwt
+    from main import app
+
+    _, key = await _enabled(client, BOTH)
+    app.dependency_overrides.pop(validate_jwt)  # the real token check; the fixture clears the rest
+    public_path = WITH_DATA.removeprefix("/core")
+    assert (await client.get(public_path, headers={"X-Internal-Key": key})).status_code == 401
+
+
+async def test_internal_route_under_the_core_prefix_is_refused(client):
+    manifest = _manifest(_unique_name("shadow"), [])
+    manifest["routes"][0].update(path="/core/shadow", visibility="internal")
+    assert (await client.post("/extensions", json=manifest)).status_code == 422
