@@ -279,6 +279,31 @@ class MessageResponse(BaseModel):
     message: str
 
 
+class DeviceDeploymentVersionOption(BaseModel):
+    id: int
+    version: int
+    change_note: str
+
+
+class DeviceDeploymentResponse(BaseModel):
+    deployment_id: int
+    deployment_name: str
+    deployment_type: str
+    source: str
+    rule_name: str | None = None
+    desired_version_id: int
+    desired_version: int
+    state: str | None = None
+    last_triggered_at: datetime | None = None
+    last_run_id: UUID | None = None
+    versions: list[DeviceDeploymentVersionOption]
+
+
+class DeviceDeploymentRunWrite(BaseModel):
+    deployment_version_id: int = Field(gt=0)
+    idempotency_key: UUID
+
+
 class RegistryRepositoriesResponse(BaseModel):
     registry: str
     repositories: list[str]
