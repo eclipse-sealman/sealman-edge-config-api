@@ -24,7 +24,7 @@ from jsonschema.exceptions import SchemaError
 
 from db.repos.extension import ExtensionActionConflictError, ExtensionRepository
 from authorization.abac_permission_check import evaluate_permission
-from authorization.grants import EXTENSION_GRANTABLE_PERMISSIONS
+from authorization.grants import grantable_core_permission_names
 from db.repos.role import RoleRepository
 from exceptions import APIError
 
@@ -149,9 +149,14 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
     if duplicate_actions:
         raise APIError(f"Duplicate action names in manifest: {sorted(duplicate_actions)}", 422)
 
-    for permission in registration.core_permissions:
-        if permission not in EXTENSION_GRANTABLE_PERMISSIONS:
-            raise APIError(f"core_permissions: '{permission}' cannot be granted to an extension", 422)
+    if registration.core_permissions:
+        grantable = grantable_core_permission_names()
+        for permission in registration.core_permissions:
+            if permission not in grantable:
+                raise APIError(
+                    f"core_permissions: '{permission}' cannot be granted to an extension "
+                    "(the setting EXTENSIONS_GRANTABLE_PERMISSIONS does not permit it)", 422,
+                )
 
     _validate_ui(registration)
 

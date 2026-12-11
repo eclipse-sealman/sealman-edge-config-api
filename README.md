@@ -213,9 +213,17 @@ send `"core_permissions": []`.
 
 - All core routers (`CORE_ROUTERS` in `main.py`) are mounted under `/core`, but only the
   routes that have a permission check. The `/extensions` management API is not mounted.
-- A manifest can declare only the permissions in `EXTENSION_GRANTABLE_PERMISSIONS`
-  (`authorization/grants.py`): `device.read` and `device.endpoint.read`. This list is the
-  only gate: a permission added to it opens every core route that checks that permission.
+- The operator of the installation sets the limit with `EXTENSIONS_GRANTABLE_PERMISSIONS`: a
+  comma-separated list of core permission names or patterns, for example
+  `device.read,device.endpoint.read` or `*.read`. The default is empty: no manifest can declare
+  a core permission. A manifest with a permission outside the limit gets 422.
+  `GET /extensions/core-permissions` lists what the limit permits.
+- The limit also applies at each call. If the operator removes a permission from the setting,
+  extensions lose it at the next start of the API, without a new manifest.
+- The setting is the only gate: a permission in it opens every core route that checks that
+  permission, on all devices. Prefer read permissions. A write permission lets a key change
+  data, `device.password.read` returns device passwords, and `platform.authorization.write`
+  lets a key give permissions to users.
 - An extension is never an administrator, has no device scope (it sees all devices), and
   has no user row. Audit entries name it `extension:<name>`.
 - `X-Internal-Key` is ignored on the public app and on the field-ingress app.

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 
 from auth import validate_jwt
 from authorization.abac_permission_check import ABACPermissionCheck
+from authorization.grants import grantable_core_permissions
 from authorization.permission_types import Extension
 from constants import (
     EXTENSIONS_ENABLED,
@@ -45,6 +46,7 @@ from .schemas import (
     DeviceKeyRequest,
     ExtensionDetail,
     ExtensionHealthCheckResult,
+    GrantableCorePermission,
     ExtensionRegistered,
     ExtensionRegistration,
     ExtensionUiEntry,
@@ -132,6 +134,20 @@ def _build_management_router() -> BaseAPIRouter:
     )
     async def get_registration_schema() -> dict:
         return _REGISTRATION_SCHEMA
+
+    # Before "/{name}" so the literal segment is not captured as a name.
+    @router.get(
+        "/core-permissions",
+        summary="List the core permissions a manifest may declare",
+        description=(
+            "The core permissions that `core_permissions` of a manifest may contain in this "
+            "installation: the permission catalog, limited by EXTENSIONS_GRANTABLE_PERMISSIONS."
+        ),
+        response_model=List[GrantableCorePermission],
+        dependencies=[read_dep],
+    )
+    async def list_grantable_core_permissions() -> List[dict]:
+        return grantable_core_permissions()
 
     @router.get(
         "",

@@ -7,10 +7,19 @@ from authorization.abac_permission_check import (
     ABACDeviceListFilter,
     ABACPermissionCheck,
 )
-from authorization.grants import extension_caller_context, load_grants
+import constants
+from authorization.grants import extension_caller_context, grantable_core_permission_names, load_grants
 from exceptions import InsufficientPermissions
 
 CRM = extension_caller_context("crm", ["device.read"])
+
+
+def test_the_setting_decides_which_core_permissions_are_grantable(monkeypatch):
+    monkeypatch.setattr(constants, "EXTENSIONS_GRANTABLE_PERMISSIONS", "")
+    assert grantable_core_permission_names() == frozenset()
+    # exact names and patterns; a name that is not a core permission gives nothing
+    monkeypatch.setattr(constants, "EXTENSIONS_GRANTABLE_PERMISSIONS", " device.read , device.password.* ,not.a.permission")
+    assert sorted(grantable_core_permission_names()) == ["device.password.read", "device.password.write", "device.read"]
 
 
 async def test_extension_caller_gets_only_declared_permissions():

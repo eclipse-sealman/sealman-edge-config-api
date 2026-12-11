@@ -305,6 +305,11 @@ class InternalKeyRotateResponse(BaseModel):
     internal_key: str
 
 
+class GrantableCorePermission(BaseModel):
+    name: str
+    description: str
+
+
 class DeviceKeyRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=128)
     module_id: Optional[str] = Field(default=None, max_length=128)

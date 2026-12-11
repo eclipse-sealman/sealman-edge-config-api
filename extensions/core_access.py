@@ -20,7 +20,7 @@ from authorization.abac_permission_check import (
     ABACDeviceListFilter,
     ABACPermissionCheck,
 )
-from authorization.grants import ExtensionCaller, extension_caller_context
+from authorization.grants import ExtensionCaller, extension_caller_context, grantable_core_permission_names
 from db.repos.extension import ExtensionRepository
 from db.session import get_repository
 from exceptions import APIError
@@ -53,7 +53,10 @@ async def extension_caller(
         await AuditTrail.log("unknown", f"{access} rejected: invalid X-Internal-Key")
         raise HTTPException(status_code=401, detail="Invalid X-Internal-Key")
     await AuditTrail.log(f"extension:{row['name']}", access)
-    return extension_caller_context(row["name"], row["core_permissions"])
+    # The setting is the limit at each call too: a permission that the operator no longer
+    # permits stops at the next start of the API, without a new manifest.
+    grantable = grantable_core_permission_names()
+    return extension_caller_context(row["name"], [p for p in row["core_permissions"] if p in grantable])
 
 
 def _dependency_calls(dependant: Dependant) -> Iterator[object]:

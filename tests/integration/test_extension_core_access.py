@@ -2,6 +2,8 @@
 import pytest
 from sqlalchemy import select
 
+import constants
+
 from db.models.device import Device
 from tests.integration.test_abac_authorization import AbacFixtures
 from tests.integration.test_extensions_management_routes import _sample_registration, _unique_name
@@ -14,9 +16,22 @@ def _manifest(name: str, core_permissions: list) -> dict:
     return {**_sample_registration(name), "core_permissions": core_permissions}
 
 
-async def test_manifest_refuses_a_permission_outside_the_list(client):
+async def test_manifest_refuses_a_permission_that_the_setting_does_not_permit(client, monkeypatch):
     response = await client.post("/extensions", json=_manifest(_unique_name("perm"), ["device.delete"]))
     assert response.status_code == 422
+    assert "EXTENSIONS_GRANTABLE_PERMISSIONS" in response.text
+    # only core permissions, also when the setting permits everything
+    monkeypatch.setattr(constants, "EXTENSIONS_GRANTABLE_PERMISSIONS", "*")
+    assert (await client.post("/extensions", json=_manifest(_unique_name("perm"), ["device.delete"]))).status_code == 201
+    assert (await client.post("/extensions", json=_manifest(_unique_name("perm"), ["other.read"]))).status_code == 422
+
+
+async def test_grantable_permissions_are_listed_for_the_form(client, monkeypatch):
+    monkeypatch.setattr(constants, "EXTENSIONS_GRANTABLE_PERMISSIONS", "device.endpoint.*")
+    response = await client.get("/extensions/core-permissions")
+    assert response.status_code == 200
+    assert sorted(p["name"] for p in response.json()) == ["device.endpoint.read", "device.endpoint.write"]
+    assert all(p["description"] for p in response.json())
 
 
 async def test_replace_changes_the_stored_permissions(client):
@@ -63,6 +78,15 @@ async def test_extension_reads_devices_until_a_permission_is_removed(client, int
 
     assert (await client.put(f"/extensions/{name}", json=_manifest(name, ["device.read"]))).status_code == 200
     assert (await internal_client.get(WITH_DATA, headers=headers)).status_code == 403
+
+
+async def test_a_narrower_setting_takes_effect_without_a_new_manifest(client, internal_client, device, monkeypatch):
+    name, key = await _enabled(client, BOTH)
+    headers = {"X-Internal-Key": key}
+    assert (await internal_client.get(WITH_DATA, headers=headers)).status_code == 200
+    monkeypatch.setattr(constants, "EXTENSIONS_GRANTABLE_PERMISSIONS", "device.read")
+    assert (await internal_client.get(WITH_DATA, headers=headers)).status_code == 403
+    assert (await client.put(f"/extensions/{name}", json=_manifest(name, BOTH))).status_code == 422
 
 
 async def test_bad_key_or_disabled_extension_is_refused(client, internal_client):

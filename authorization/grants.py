@@ -1,12 +1,30 @@
 """Where a caller's grants come from: the database for a user, the manifest for an extension."""
+from fnmatch import fnmatchcase
 from typing import List, Optional
 
-from authorization.permission_types import Device
+import constants
+from authorization.permission_types import get_all_permissions
 from db.repos.user import UserRepository
 
-# The permissions a manifest may declare in `core_permissions`. Every route that checks
-# one of these becomes callable by extensions, so add to this list with care.
-EXTENSION_GRANTABLE_PERMISSIONS = frozenset({Device.READ, Device.ENDPOINT_READ})
+
+def grantable_core_permissions() -> List[dict]:
+    """The core permissions (name, description) that an extension may hold: those in the
+    permission catalog that match an entry of EXTENSIONS_GRANTABLE_PERMISSIONS. An entry is
+    a name or a pattern such as `*.read`. The operator of the installation sets the limit;
+    with the empty default, no extension can get a core permission.
+
+    Every route that checks a grantable permission becomes callable with an internal key.
+    """
+    entries = [entry.strip() for entry in constants.EXTENSIONS_GRANTABLE_PERMISSIONS.split(",") if entry.strip()]
+    return [
+        {"name": permission["name"], "description": permission["description"]}
+        for permission in get_all_permissions()
+        if any(fnmatchcase(permission["name"], entry) for entry in entries)
+    ]
+
+
+def grantable_core_permission_names() -> frozenset:
+    return frozenset(permission["name"] for permission in grantable_core_permissions())
 
 
 class ExtensionCaller(dict):
