@@ -607,7 +607,11 @@ async def replace_extension(
             if existing["enabled"]:
                 await _check_replace_conflicts(extension_repo, name, registration.ui)
             await extension_repo.set_description(name, registration.description)
-            await extension_repo.set_core_permissions(name, registration.core_permissions)
+            # Unlike the rest of the manifest, an absent `core_permissions` keeps the stored list:
+            # a client that does not know the field must not silently cut the extension off from
+            # core. An explicit list, `[]` included, replaces it.
+            if "core_permissions" in registration.model_fields_set:
+                await extension_repo.set_core_permissions(name, registration.core_permissions)
             await extension_repo.set_ui(name, _ui_to_row(registration))
             await extension_repo.set_schema_version(name, registration.schema_version)
             # A route's required_action FK depends on the action row already existing.

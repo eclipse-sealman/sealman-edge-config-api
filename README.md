@@ -207,6 +207,10 @@ usual permission checks run with the declared permissions. A missing or unknown 
 a disabled extension, gets 401. A permission that the manifest does not declare gets 403.
 A key rotation, a disable, or a manifest replace takes effect on the next call.
 
+`PUT /extensions/{name}` without the `core_permissions` field keeps the stored permissions, so a
+client that does not know the field cannot remove them by accident. To remove all permissions,
+send `"core_permissions": []`.
+
 - All core routers (`CORE_ROUTERS` in `main.py`) are mounted under `/core`, but only the
   routes that have a permission check. The `/extensions` management API is not mounted.
 - A manifest can declare only the permissions in `EXTENSION_GRANTABLE_PERMISSIONS`

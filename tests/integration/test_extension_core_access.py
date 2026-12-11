@@ -28,6 +28,16 @@ async def test_replace_changes_the_stored_permissions(client):
     assert (await client.get(f"/extensions/{name}")).json()["core_permissions"] == ["device.read"]
 
 
+async def test_replace_without_the_field_keeps_the_stored_permissions(client):
+    """A client that does not know the field (the app's edit page) must not remove the permissions."""
+    name = _unique_name("perm")
+    assert (await client.post("/extensions", json=_manifest(name, BOTH))).status_code == 201
+    assert (await client.put(f"/extensions/{name}", json=_sample_registration(name))).status_code == 200
+    assert (await client.get(f"/extensions/{name}")).json()["core_permissions"] == BOTH
+    assert (await client.put(f"/extensions/{name}", json=_manifest(name, []))).status_code == 200
+    assert (await client.get(f"/extensions/{name}")).json()["core_permissions"] == []
+
+
 @pytest.fixture
 async def device(db_session):
     await AbacFixtures(db_session).setup(devices={"core-key-device": {"core_key": "x"}})
