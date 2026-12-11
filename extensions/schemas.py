@@ -264,6 +264,10 @@ class ExtensionRegistration(ManifestModel):
     actions: List[ActionSpec] = Field(default_factory=list)
     routes: List[RouteSpec]
     ui: Optional[ExtensionUi] = None
+    # Core permissions the extension holds when it calls core on the internal app with its
+    # X-Internal-Key. registry.py checks each one against the grantable list. On a PUT replace,
+    # leaving the field out keeps the stored list; send `[]` to remove all permissions.
+    core_permissions: List[str] = Field(default_factory=list)
 
 
 class RouteDetail(RouteSpec):
@@ -299,6 +303,11 @@ class ExtensionHealthCheckResult(BaseModel):
 
 class InternalKeyRotateResponse(BaseModel):
     internal_key: str
+
+
+class GrantableCorePermission(BaseModel):
+    name: str
+    description: str
 
 
 class DeviceKeyRequest(BaseModel):

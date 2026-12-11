@@ -146,5 +146,8 @@ EXTENSIONS_INTERNAL_API_PORT = int(os.getenv("EXTENSIONS_INTERNAL_API_PORT", "85
 EXTENSIONS_FIELD_API_HOST = os.getenv("EXTENSIONS_FIELD_API_HOST", "127.0.0.1")
 EXTENSIONS_FIELD_API_PORT = int(os.getenv("EXTENSIONS_FIELD_API_PORT", "8501"))
 EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST = os.getenv("EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST", "")
+# Core permissions that an extension manifest may declare in `core_permissions`: comma-separated
+# names or patterns (`device.read,device.endpoint.read`, `*.read`). Empty: none.
+EXTENSIONS_GRANTABLE_PERMISSIONS = os.getenv("EXTENSIONS_GRANTABLE_PERMISSIONS", "")
 # Maximum lifetime of an extension asset session (also capped by the login JWT's expiry).
 EXTENSIONS_ASSET_SESSION_TTL_SECONDS = int(os.getenv("EXTENSIONS_ASSET_SESSION_TTL_SECONDS", "600"))
