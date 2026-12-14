@@ -1,0 +1,112 @@
+{#
+  Variables of sealman-sems-config.twig that the platform (edge-config-api) can set on SEMS devices.
+  Reference only: this file renders nothing and is not uploaded to SEMS.
+
+  ==================== GLOBAL (Platform Configuration -> Global Device Settings) ====================
+  Written to every device with the sealman-template on save and on "Re-apply current config".
+
+  -- Azure IoT Edge --
+  azure_iot_edge_enabled      "true" | "false"            default: 'true'   (Azure IoT Edge switch)
+  iotedge_registry_url        string                      default: 'docker.io'
+  iotedge_registry_username   string                      default: ''
+  iotedge_registry_password   string                      default: ''
+  edge_agent_image            string                      default: 'mcr.microsoft.com/azureiotedge-agent:1.4'
+  edge_hub_image              string                      only used by the base deployment manifest, not rendered by the twig; default: 'mcr.microsoft.com/azureiotedge-hub:1.4'
+  iotedge_dps_id_scope        string                      default: ''
+
+  -- SEMS connection --
+  sems_device_url             string                      default: 'sems.localhost'
+  sems_device_user            string                      default: 'edgeGateway'
+  sems_device_password        string                      default: '123456'
+  sems_polling_interval       integer (seconds)           default: '600'
+  sems_edgegatewayvcc         "true" | "false"            default: 'false'
+  sems_skip_ssl_verification  "true" | "false"            default: 'false'
+  sems_certificate            string (PEM)                default: ''
+
+  -- SEMS container registries / static compose deployments (variableType jsonObject) --
+  container_registry_auths    {"<registry>": {"auth": "<base64 user:pass>" | null}}   max. 4 registries
+  static_compose_files        {"<stack name>": "<compose YAML>"}
+
+  ==================== PER DEVICE: Create Device ====================
+  azure_provisioning          "manual" | "dps"            azure block is only rendered for these values
+  device_connection_string    string                      only for azure_provisioning == 'manual'
+
+  ==================== PER DEVICE: Device Config -> LAN ====================
+  ip_lan_1 / subnet_lan_1 / gw_lan_1 / dns_lan_1    lan1; static, defaults: ip '192.168.2.1', subnet '24', gateway/dns null (not yet set by the platform)
+  ip_lan_2 / subnet_lan_2 / gw_lan_2 / dns_lan_2    external LAN (lan2); DHCP if ip_lan_2 is not set
+  ip_lan_3 / subnet_lan_3 / gw_lan_3 / dns_lan_3    internal LAN (lan3); DHCP if ip_lan_3 is not set
+
+  ==================== PER DEVICE: Device Config -> LTE ====================
+  cellular_apn                string                      default: 'm2m.tele2.com'
+  cellular_pin                string                      default: ''
+  cellular_access_number      string                      default: '*99***1#'
+  cellular_auth_method        string                      default: ''
+  cellular_user               string                      default: ''
+  cellular_pw                 string                      default: ''
+  cellular_state              "on" | "off"                default: 'on'
+  The cellular block is only rendered when the variable `cellular` is defined; the platform does not set it.
+
+  ==================== PER DEVICE: Device Config -> NAT ====================
+  nat_rules                   jsonObject (variableType jsonObject), any number of entries; not yet set by the platform
+                              {"<rule name>": {"from": "lan1|lan2|lan3", "to": "lan1|lan2|lan3",
+                                               "external_ip": "<ip>", "internal_ip": "<ip>", "mode": "both|dnat|snat"}}
+    from         interface the external (virtual) IP lives on; it is added there as a /32 alias (not for mode snat)
+    to           interface of the machine behind the NAT
+    external_ip  IP under which the machine is reachable on `from`
+    internal_ip  real IP of the machine on `to`
+    mode         both (default): DNAT from -> to and SNAT back | dnat: DNAT only | snat: SNAT only
+    Entries without from/to/external_ip/internal_ip, or with an interface other than lan1..lan3, are skipped.
+    Rule name becomes part of the nftables rule key.
+
+  ==================== PER DEVICE: Device Config -> Port forwarding ====================
+  port_forwards               jsonObject (variableType jsonObject), any number of entries; not yet set by the platform
+                              {"<rule name>": {"from": "lan1|lan2|lan3", "protocol": "tcp|udp|both",
+                                               "src_port": 8080, "dest_addr": "<ip>", "dest_port": 80}}
+    from         interface the traffic arrives on (iifname)
+    protocol     tcp (default) | udp | both
+    src_port     port (or range) on `from`
+    dest_addr    target IP, may be on any LAN interface
+    dest_port    target port; default: src_port
+    Entries without from/src_port/dest_addr, or with an invalid interface/protocol, are skipped.
+    Forwarded traffic is still subject to the fw_forward_* rules (default: lan3 -> lan2 is dropped).
+    Replaces the former pfwd_name_n / pfwd_value_n (max. 10, tcp only).
+
+  ==================== Used by the template, not set by the platform ====================
+  -- Time / NTP --
+  ntp_server                  string                      default: ''
+  fallback_servers            string (space separated)    default: '0.de.pool.ntp.org 1.de.pool.ntp.org 2.de.pool.ntp.org 3.de.pool.ntp.org'
+
+  -- Firewall (forward chain; any value enables the rule) --
+  custom_fw_allow_http        defined -> allow tcp dport 443
+  custom_fw_allow_ftp         defined -> allow tcp dport 21
+  custom_fw_allow_sftp        defined -> allow tcp dport 22
+  custom_fw_allow_opc         defined -> allow tcp dport 4840
+
+  -- Firewall: traffic between LAN interfaces (forward chain) --
+  fw_forward_lan3_to_lan2     "drop" | "accept" | "none"  default: 'drop'
+  fw_forward_lan2_to_lan3     "drop" | "accept" | "none"  default: 'none' (no rule)
+  fw_forward_lan1_to_lan2     "drop" | "accept" | "none"  default: 'none'
+  fw_forward_lan2_to_lan1     "drop" | "accept" | "none"  default: 'none'
+  fw_forward_lan1_to_lan3     "drop" | "accept" | "none"  default: 'none'
+  fw_forward_lan3_to_lan1     "drop" | "accept" | "none"  default: 'none'
+  Any value other than drop/accept renders no rule (set 'none' to remove the default lan3 -> lan2 drop).
+
+  -- Device access --
+  adminCryptSha512            string (crypt SHA-512 hash) default: built-in hash of the admin user
+  device_authenticationPlain  string                      if defined: smartems.username 'auth' + this password; overrides sems_device_user / sems_device_password
+
+  -- VPN container client (compose stack "vpncontainerclient") --
+  vpncc_enabled               "true"                      default: not rendered; only the value 'true' renders the stack
+  vpncc_image                 string                      container image; default: 'welotec/vpncc:latest'
+  vpncc_vss_address           string                      VSS_ADDRESS; default: value of sems_device_url (else 'sems.localhost')
+  vpncc_api_user              string                      VSS_API_USER; default: 'vpn-container-client'
+  vpncc_api_key               string                      VSS_API_KEY; default: '1234'
+
+  -- Cellular --
+  cellular                    defined -> renders the cellular1 block (cellular_* variables above)
+
+  -- SEMS built-ins (provided by SEMS itself) --
+  serialNumber, registrationId
+  hardwareVersion             "EG800" -> only lan1 and lan2 exist: no lan3 in network/vlans, no lan3 masquerade, and
+                              nat_rules / port_forwards / fw_forward_* entries that use lan3 are skipped
+#}
