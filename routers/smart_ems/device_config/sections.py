@@ -9,13 +9,16 @@ from typing import Any, ClassVar, Dict
 from routers.smart_ems.config_validation import (
     validate_lan_interface, validate_nat_config, validate_port_forwarding_rules,
 )
+from exceptions import UnmatchedDependency
+from routers.smart_ems.routes.get_smart_ems_config_cellular import get_smart_ems_config_cellular
 from routers.smart_ems.routes.get_smart_ems_config_nat import get_smart_ems_config_nat
 from routers.smart_ems.routes.get_smart_ems_config_portforwarding import get_smart_ems_config_portforwarding
 from routers.smart_ems.routes.get_smart_ems_lan import get_smart_ems_lan
 from routers.smart_ems.routes.post_smart_ems_config_nat import post_smart_ems_config_nat
 from routers.smart_ems.routes.post_smart_ems_config_portforwarding import post_smart_ems_config_portforwarding
 from routers.smart_ems.routes.post_smart_ems_update_lan import post_smart_ems_update_lan
-from routers.smart_ems.schemas import LanInterface, NatConfig, PortForwardingConfig, SemsUpdateLan
+from routers.smart_ems.routes.post_smart_ems_config_cellular import post_smart_ems_config_cellular
+from routers.smart_ems.schemas import CellularInterface, ConfigCellular, LanInterface, NatConfig, PortForwardingConfig, SemsUpdateLan
 
 LAN_INTERFACES = ("lan2", "lan3")  # lan1 can't be configured
 
@@ -136,7 +139,53 @@ class PortForwardingSection(ConfigSection):
         validate_port_forwarding_rules(PortForwardingConfig.model_validate(config).get_rules())
 
 
+class CellularSection(ConfigSection):
+    name = "cellular"
+
+    def normalize(self, payload: Any) -> Dict[str, Any]:
+        if isinstance(payload, ConfigCellular):
+            payload = payload.model_dump(mode="json")
+        elif isinstance(payload, CellularInterface):
+            payload = {"interface": payload.model_dump(mode="json")}
+        elif hasattr(payload, "model_dump"):
+            payload = payload.model_dump(mode="json")
+        else:
+            payload = dict(payload)
+
+        interface = CellularInterface.model_validate(payload.get("interface") or {}).model_dump(mode="json")
+        interface = {
+            key: (value if value is not None else ("off" if key == "state" else ""))
+            for key, value in interface.items()
+        }
+        normalized = {"interface": interface}
+        if "cellular" in payload:
+            normalized["cellular"] = bool(payload["cellular"])
+        return normalized
+
+    async def read(self, device: str) -> Dict[str, Any]:
+        try:
+            return self.normalize(await get_smart_ems_config_cellular(device))
+        except UnmatchedDependency:
+            return self.normalize({"cellular": False, "interface": {}})
+
+    async def write(self, device: str, config: Dict[str, Any]) -> None:
+        interface = CellularInterface.model_validate(config.get("interface") or {})
+        await post_smart_ems_config_cellular(device, interface)
+
+    def validate(self, config: Dict[str, Any], full_config: Dict[str, Any]) -> None:
+        CellularInterface.model_validate(config.get("interface") or {})
+
+    def merge(self, existing: Dict[str, Any], saved: Dict[str, Any]) -> Dict[str, Any]:
+        return {**existing, **saved, "interface": {**(existing.get("interface") or {}),
+                                                    **(saved.get("interface") or {})}}
+
+    def delta(self, target: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
+        if target.get("interface") == other.get("interface"):
+            return {}
+        return {"interface": target.get("interface") or {}}
+
+
 # The order is the order in which the sections are written to SEMS: NAT is validated against the LAN3 address.
 SECTIONS: Dict[str, ConfigSection] = {
-    section.name: section for section in (LanSection(), NatSection(), PortForwardingSection())
+    section.name: section for section in (LanSection(), NatSection(), PortForwardingSection(), CellularSection())
 }

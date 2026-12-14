@@ -20,8 +20,26 @@ class DeviceConfigStateRepository(ABC):
         """Create the row with desired == current == config. Returns the existing row if it already exists."""
 
     @abstractmethod
-    async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> DeviceConfigState:
-        """Replace the given sections of the desired config; sections which are not given stay untouched."""
+    async def fill_missing_section(self, device_id: str, name: str, config: Dict[str, Any]) -> DeviceConfigState:
+        """Initialize a section absent from either stored config without overwriting existing user settings."""
+
+    @abstractmethod
+    async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> Optional[DeviceConfigState]:
+        """Replace saved desired sections without changing an active snapshot."""
+
+    @abstractmethod
+    async def claim_waiting_replace(self, device_id: str, now: datetime,
+                                    lease_until: datetime) -> Optional[DeviceConfigState]:
+        """Claim a written activation while it is still waiting for a device command."""
+
+    @abstractmethod
+    async def replace_waiting_snapshot(self, device_id: str, sections: Dict[str, Any],
+                                       now: datetime, command_status: Optional[str]) -> DeviceConfigState:
+        """Replace only the active snapshot without changing desired state or the poll deadline."""
+
+    @abstractmethod
+    async def release_waiting_replace(self, device_id: str) -> None:
+        pass
 
     @abstractmethod
     async def claim_apply(self, device_id: str, snapshot: Dict[str, Any], now: datetime,
@@ -30,7 +48,22 @@ class DeviceConfigStateRepository(ABC):
         Returns None if another activation is running (or the device has no row)."""
 
     @abstractmethod
-    async def mark_written(self, device_id: str, now: datetime) -> None:
+    async def mark_written(self, device_id: str, now: datetime, last_seen_at: Optional[datetime],
+                           next_poll_at: Optional[datetime]) -> None:
+        pass
+
+    @abstractmethod
+    async def update_apply_progress(self, device_id: str, phase: str,
+                                    command_status: Optional[str]) -> None:
+        pass
+
+    @abstractmethod
+    async def claim_apply_now(self, device_id: str, now: datetime,
+                              lease_until: datetime) -> bool:
+        pass
+
+    @abstractmethod
+    async def finish_apply_now(self, device_id: str, failed: bool = False) -> None:
         pass
 
     @abstractmethod

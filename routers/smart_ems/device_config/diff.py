@@ -15,14 +15,23 @@ def _is_row_list(items: Any, key: Optional[str]) -> bool:
 
 def _change(path: List[str], change: str, old: Any, new: Any, row_index: Optional[int] = None,
             row_key: Optional[str] = None, field: Optional[str] = None) -> Dict[str, Any]:
+    def safe(value: Any, name: Optional[str] = None) -> Any:
+        if name and name.lower() in {"password", "pin"} and value not in (None, ""):
+            return "<redacted>"
+        if isinstance(value, dict):
+            return {key: safe(item, key) for key, item in value.items()}
+        if isinstance(value, list):
+            return [safe(item) for item in value]
+        return value
+
     return {
         "path": ".".join(path),
         "change": change,
         "row_index": row_index,
         "row_key": row_key,
         "field": field,
-        "old": old,
-        "new": new,
+        "old": safe(old, field),
+        "new": safe(new, field),
     }
 
 

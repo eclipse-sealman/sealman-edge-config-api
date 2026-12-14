@@ -100,11 +100,17 @@ def build_state(device: str, row: DeviceConfigState, interval: int,
         state = "unapplied_changes" if changed_sections else "up_to_date"
 
     has_newer_changes = False
+    phase = None
+    command_status = None
+    trigger_requested = False
     next_poll_at = None
     if status == ConfigApplyStatus.APPLYING.value:
         has_newer_changes = bool(_changed_sections(row.apply_snapshot or {}, desired))
-        if last_seen_at is not None:
-            next_poll_at = last_seen_at + timedelta(seconds=interval)
+        phase = row.apply_phase
+        command_status = row.apply_command_status
+        trigger_requested = bool(row.apply_trigger_requested)
+        last_seen_at = row.apply_last_seen_at
+        next_poll_at = row.apply_next_poll_at
 
     return DeviceConfigStateResponse(
         device=device,
@@ -114,6 +120,9 @@ def build_state(device: str, row: DeviceConfigState, interval: int,
         sections=sections,
         apply=ApplyInfo(
             status=status,
+            phase=phase,
+            command_status=command_status,
+            trigger_requested=trigger_requested,
             requested_at=row.apply_requested_at,
             written_at=row.apply_written_at,
             last_seen_at=last_seen_at,
@@ -142,9 +151,8 @@ async def _device_last_seen(device: str) -> Optional[datetime]:
 
 async def _state(device: str, row: DeviceConfigState,
                  template_repo: DeviceTemplateRepository) -> DeviceConfigStateResponse:
-    """The state of the device. While applying it includes when the device contacts SEMS next."""
-    last_seen = await _device_last_seen(device) if row.apply_status == ConfigApplyStatus.APPLYING.value else None
-    return build_state(device, row, await poll_interval_seconds(template_repo), last_seen)
+    """The state of the device, including the fixed countdown captured when activation was written."""
+    return build_state(device, row, await poll_interval_seconds(template_repo), row.apply_last_seen_at)
 
 
 async def read_all_sections(device: str) -> Dict[str, Any]:
@@ -155,6 +163,9 @@ async def ensure_state(device: str, repo: DeviceConfigStateRepository) -> Device
     """The stored state of the device. It is created from SEMS (desired == current) the first time."""
     row = await repo.get(device)
     if row is not None:
+        for name, section in SECTIONS.items():
+            if name not in (row.desired_config or {}) or name not in (row.current_config or {}):
+                row = await repo.fill_missing_section(device, name, await section.read(device))
         return row
     if not await repo.device_exists(device):
         raise DeviceConfigError(f"device {device} not found", 404)
@@ -211,6 +222,8 @@ async def save_section(device: str, name: str, payload: Any, repo: DeviceConfigS
     section.validate(config, desired)
 
     row = await repo.save_desired(device, {name: config})
+    if row is None:
+        raise DeviceConfigError("device configuration state was not found", 404)
     if row.apply_status == ConfigApplyStatus.FAILED.value and not _changed_sections(row.current_config,
                                                                                     row.desired_config):
         # the user took back everything which failed -> nothing left to retry
@@ -227,9 +240,77 @@ async def get_state(device: str, repo: DeviceConfigStateRepository,
     return await _state(device, row, template_repo)
 
 
+async def _replace_waiting_activation(device: str, repo: DeviceConfigStateRepository) -> bool:
+    """Write saved desired sections into SEMS only after an explicit Activate request."""
+    now = _now()
+    claimed = await repo.claim_waiting_replace(device, now, now + ACTIVATION_LEASE)
+    if claimed is None:
+        raise DeviceConfigError("the activation is being checked or the device has started applying it", 409)
+
+    snapshot = copy.deepcopy(claimed.apply_snapshot or {})
+    desired = copy.deepcopy(claimed.desired_config or {})
+    attempted: List[str] = []
+    try:
+        result, command_status, phase = await _check_apply_result(device, claimed.apply_written_at)
+        if result != "waiting":
+            await repo.release_waiting_replace(device)
+            await reconcile(device, repo)
+            raise DeviceConfigError("the activation has completed; refresh before activating more changes", 409)
+        if phase != "waiting":
+            await repo.update_apply_progress(device, phase, command_status)
+            raise DeviceConfigError("the device has started applying this configuration", 409)
+
+        changed = _changed_sections(snapshot, desired)
+        if not changed:
+            await repo.release_waiting_replace(device)
+            return False
+
+        _validate_all(desired)
+        for name in changed:
+            section = SECTIONS[name]
+            delta = section.delta(desired.get(name) or {}, snapshot.get(name) or {})
+            if delta:
+                attempted.append(name)
+                await section.write(device, delta)
+        await repo.replace_waiting_snapshot(device, desired, _now(), command_status)
+        return True
+    except DeviceConfigError:
+        await repo.release_waiting_replace(device)
+        raise
+    except Exception:
+        for name in reversed(attempted):
+            try:
+                rollback = SECTIONS[name].delta(snapshot.get(name) or {}, desired.get(name) or {})
+                if rollback:
+                    await SECTIONS[name].write(device, rollback)
+            except Exception as rollback_error:
+                logger.error(f"Could not restore replaced section {name} for device {device}: {rollback_error}")
+        await repo.release_waiting_replace(device)
+        raise
+
+
 async def activate(device: str, repo: DeviceConfigStateRepository, template_repo: DeviceTemplateRepository,
                    auth_context: Any, apply_now: bool = False) -> ActivateConfigResponse:
     row = await ensure_state(device, repo)
+    if row.apply_status == ConfigApplyStatus.APPLYING.value and row.apply_phase == "waiting":
+        await reconcile(device, repo)
+        row = await ensure_state(device, repo)
+    if row.apply_status == ConfigApplyStatus.APPLYING.value:
+        if row.apply_phase != "waiting":
+            raise DeviceConfigError("the device is already applying this configuration", 409)
+        replaced_waiting = await _replace_waiting_activation(device, repo)
+        row = await ensure_state(device, repo)
+        triggered, trigger_error = (False, None)
+        if apply_now and not row.apply_trigger_requested:
+            triggered, trigger_error = await _trigger_apply_now(device, repo, auth_context)
+        state = await _state(device, await ensure_state(device, repo), template_repo)
+        return ActivateConfigResponse(
+            apply_now_triggered=triggered,
+            apply_now_error=trigger_error,
+            replaced_waiting=replaced_waiting,
+            **state.model_dump(),
+        )
+
     changed = _changed_sections(row.current_config, row.desired_config)
     if not changed:
         raise DeviceConfigError("there are no unapplied changes to activate", 409)
@@ -254,29 +335,55 @@ async def activate(device: str, repo: DeviceConfigStateRepository, template_repo
             row, "failed", phase="write", error=str(ex), rolled_back=rolled_back, rollback_error=rollback_error))
         raise
 
-    await repo.mark_written(device, _now())
+    written_at = _now()
+    interval = await poll_interval_seconds(template_repo)
+    last_seen_at = await _device_last_seen(device)
+    next_poll_at = last_seen_at + timedelta(seconds=interval) if last_seen_at is not None else None
+    await repo.mark_written(device, written_at, last_seen_at, next_poll_at)
 
     apply_now_triggered, apply_now_error = False, None
     if apply_now:
-        try:
-            await post_device_cmd_smartems_check(device, auth_context)
-            apply_now_triggered = True
-        except Exception as ex:
-            logger.warning(f"Could not trigger the config apply on device {device}: {ex}")
-            apply_now_error = str(ex)
+        apply_now_triggered, apply_now_error = await _trigger_apply_now(device, repo, auth_context)
 
     state = await _state(device, await ensure_state(device, repo), template_repo)
     return ActivateConfigResponse(apply_now_triggered=apply_now_triggered, apply_now_error=apply_now_error,
-                                  **state.model_dump())
+                                  replaced_waiting=False, **state.model_dump())
+
+
+async def _trigger_apply_now(device: str, repo: DeviceConfigStateRepository, auth_context: Any) -> Tuple[bool, Optional[str]]:
+    now = _now()
+    claimed = await repo.claim_apply_now(device, now, now + RECONCILE_LEASE)
+    if not claimed:
+        return False, None
+    try:
+        await post_device_cmd_smartems_check(device, auth_context)
+        await repo.finish_apply_now(device)
+        return True, None
+    except Exception as ex:
+        logger.warning(f"Could not trigger the config apply on device {device}: {ex}")
+        await repo.finish_apply_now(device, failed=True)
+        return False, str(ex)
 
 
 async def apply_now(device: str, repo: DeviceConfigStateRepository, template_repo: DeviceTemplateRepository,
                     auth_context: Any) -> DeviceConfigStateResponse:
     """Let the device apply the activated config right away instead of at its next poll."""
+    await reconcile(device, repo)
     row = await ensure_state(device, repo)
     if row.apply_status != ConfigApplyStatus.APPLYING.value or row.apply_written_at is None:
         raise DeviceConfigError("there is no activated configuration waiting to be applied", 409)
-    await post_device_cmd_smartems_check(device, auth_context)
+    if row.apply_phase != "waiting":
+        raise DeviceConfigError("the device is already applying this configuration", 409)
+    if row.apply_trigger_requested:
+        return await _state(device, row, template_repo)
+    claimed = await repo.claim_apply_now(device, _now(), _now() + RECONCILE_LEASE)
+    if claimed:
+        try:
+            await post_device_cmd_smartems_check(device, auth_context)
+            await repo.finish_apply_now(device)
+        except Exception:
+            await repo.finish_apply_now(device, failed=True)
+            raise
     return await _state(device, await ensure_state(device, repo), template_repo)
 
 
@@ -288,7 +395,7 @@ def _parse_sems_time(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-async def _check_apply_result(device: str, written_at: datetime) -> Tuple[str, Optional[str]]:
+async def _check_apply_result(device: str, written_at: datetime) -> Tuple[str, Optional[str], str]:
     """('waiting' | 'success' | 'failed', command status) of the device applying the config written to SEMS.
 
     SEMS creates a new pending command right when a device reports an error (it sends the same config again), so
@@ -301,17 +408,17 @@ async def _check_apply_result(device: str, written_at: datetime) -> Tuple[str, O
                 and created >= written_at - COMMAND_CLOCK_SKEW:
             commands.append((created, command["status"]))
     if not commands:
-        return "waiting", None
+        return "waiting", None, "waiting"
 
     commands.sort(key=lambda c: c[0])
     latest = commands[-1][1]
     # a successful command only counts once SEMS has no config update scheduled anymore
     if latest == "success":
-        return ("success", latest) if not status["configUpdateScheduled"] else ("waiting", latest)
+        return ("success", latest, "waiting") if not status["configUpdateScheduled"] else ("waiting", latest, "waiting")
     for _, command_status in commands:
         if command_status in COMMAND_FAILED_STATUSES:
-            return "failed", command_status
-    return "waiting", latest
+            return "failed", command_status, "waiting"
+    return "waiting", latest, "applying" if latest == "pending" else "waiting"
 
 
 async def _complete(device: str, repo: DeviceConfigStateRepository, row: DeviceConfigState,
@@ -348,12 +455,14 @@ async def reconcile(device: str, repo: DeviceConfigStateRepository) -> None:
             await _fail(device, repo, row, "write", "the activation was interrupted", None)
             return
 
-        result, command_status = await _check_apply_result(device, row.apply_written_at)
+        result, command_status, phase = await _check_apply_result(device, row.apply_written_at)
         if result == "success":
             await _complete(device, repo, row, command_status)
         elif result == "failed":
             await _fail(device, repo, row, "device",
                         f"the device failed to apply the configuration (command status: {command_status})",
                         command_status)
+        else:
+            await repo.update_apply_progress(device, phase, command_status)
     except Exception as ex:
         logger.error(f"Could not reconcile the configuration of device {device}: {ex}")

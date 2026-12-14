@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import select, type_coerce, update
+from sqlalchemy import case, func, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,14 +47,89 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
         await self._session.commit()
         return await self._refresh(device_id)
 
-    async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> DeviceConfigState:
+    async def fill_missing_section(self, device_id: str, name: str, config: Dict[str, Any]) -> DeviceConfigState:
+        patch = func.jsonb_build_object(name, type_coerce(config, JSONB))
+        desired = DeviceConfigState.desired_config
+        current = DeviceConfigState.current_config
         await self._session.execute(
+            update(DeviceConfigState)
+            .where(DeviceConfigState.device_id == device_id)
+            .values(
+                desired_config=case(
+                    (desired.has_key(name), desired),
+                    else_=desired.op("||")(patch),
+                ),
+                current_config=case(
+                    (current.has_key(name), current),
+                    else_=current.op("||")(patch),
+                ),
+            )
+        )
+        await self._session.commit()
+        return await self._refresh(device_id)
+
+    async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> Optional[DeviceConfigState]:
+        result = await self._session.execute(
             update(DeviceConfigState)
             .where(DeviceConfigState.device_id == device_id)
             .values(desired_config=DeviceConfigState.desired_config.op("||")(type_coerce(sections, JSONB)))
         )
         await self._session.commit()
+        if result.rowcount == 0:
+            return None
         return await self._refresh(device_id)
+
+    async def claim_waiting_replace(self, device_id: str, now: datetime,
+                                    lease_until: datetime) -> Optional[DeviceConfigState]:
+        result = await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+                DeviceConfigState.apply_phase == "waiting",
+                DeviceConfigState.apply_written_at.is_not(None),
+                (DeviceConfigState.lease_until.is_(None)) | (DeviceConfigState.lease_until < now),
+            )
+            .values(lease_until=lease_until)
+        )
+        await self._session.commit()
+        if result.rowcount == 0:
+            return None
+        return await self._refresh(device_id)
+
+    async def replace_waiting_snapshot(self, device_id: str, sections: Dict[str, Any],
+                                       now: datetime, command_status: Optional[str]) -> DeviceConfigState:
+        patch = type_coerce(sections, JSONB)
+        result = await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+                DeviceConfigState.apply_phase == "waiting",
+                DeviceConfigState.lease_until >= now,
+            )
+            .values(
+                apply_snapshot=patch,
+                apply_command_status=command_status,
+                lease_until=None,
+            )
+        )
+        await self._session.commit()
+        if result.rowcount == 0:
+            raise RuntimeError("the waiting activation changed before it could be replaced")
+        return await self._refresh(device_id)
+
+    async def release_waiting_replace(self, device_id: str) -> None:
+        await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+                DeviceConfigState.apply_phase == "waiting",
+            )
+            .values(lease_until=None)
+        )
+        await self._session.commit()
 
     async def claim_apply(self, device_id: str, snapshot: Dict[str, Any], now: datetime,
                           lease_until: datetime) -> Optional[DeviceConfigState]:
@@ -63,6 +138,7 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
             update(DeviceConfigState)
             .where(
                 DeviceConfigState.device_id == device_id,
+                DeviceConfigState.desired_config == type_coerce(snapshot, JSONB),
                 (DeviceConfigState.apply_status != ConfigApplyStatus.APPLYING.value) | stale_write,
             )
             .values(
@@ -70,6 +146,11 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
                 apply_snapshot=snapshot,
                 apply_requested_at=now,
                 apply_written_at=None,
+                apply_phase=None,
+                apply_command_status=None,
+                apply_trigger_requested=False,
+                apply_last_seen_at=None,
+                apply_next_poll_at=None,
                 lease_until=lease_until,
             )
         )
@@ -78,11 +159,64 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
             return None
         return await self._refresh(device_id)
 
-    async def mark_written(self, device_id: str, now: datetime) -> None:
+    async def mark_written(self, device_id: str, now: datetime, last_seen_at: Optional[datetime],
+                           next_poll_at: Optional[datetime]) -> None:
         await self._session.execute(
             update(DeviceConfigState)
             .where(DeviceConfigState.device_id == device_id)
-            .values(apply_written_at=now, lease_until=None)
+            .values(
+                apply_written_at=now,
+                apply_phase="waiting",
+                apply_command_status=None,
+                apply_trigger_requested=False,
+                apply_last_seen_at=last_seen_at,
+                apply_next_poll_at=next_poll_at,
+                lease_until=None,
+            )
+        )
+        await self._session.commit()
+
+    async def update_apply_progress(self, device_id: str, phase: str,
+                                    command_status: Optional[str]) -> None:
+        await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+            )
+            .values(apply_phase=phase, apply_command_status=command_status, lease_until=None)
+        )
+        await self._session.commit()
+
+    async def claim_apply_now(self, device_id: str, now: datetime,
+                              lease_until: datetime) -> bool:
+        result = await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+                DeviceConfigState.apply_written_at.is_not(None),
+                DeviceConfigState.apply_phase == "waiting",
+                DeviceConfigState.apply_trigger_requested.is_(False),
+                (DeviceConfigState.lease_until.is_(None)) | (DeviceConfigState.lease_until < now),
+            )
+            .values(apply_trigger_requested=True, lease_until=lease_until)
+        )
+        await self._session.commit()
+        return result.rowcount == 1
+
+    async def finish_apply_now(self, device_id: str, failed: bool = False) -> None:
+        values = {"lease_until": None}
+        if failed:
+            values["apply_trigger_requested"] = False
+        await self._session.execute(
+            update(DeviceConfigState)
+            .where(
+                DeviceConfigState.device_id == device_id,
+                DeviceConfigState.apply_status == ConfigApplyStatus.APPLYING.value,
+                DeviceConfigState.apply_phase == "waiting",
+            )
+            .values(**values)
         )
         await self._session.commit()
 
@@ -93,6 +227,11 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
             apply_snapshot=None,
             apply_requested_at=None,
             apply_written_at=None,
+            apply_phase=None,
+            apply_command_status=None,
+            apply_trigger_requested=False,
+            apply_last_seen_at=None,
+            apply_next_poll_at=None,
             lease_until=None,
             last_attempt=last_attempt,
         )

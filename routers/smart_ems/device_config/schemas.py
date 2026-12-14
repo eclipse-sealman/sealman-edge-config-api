@@ -36,6 +36,9 @@ class LastApplyAttempt(BaseModel):
 
 class ApplyInfo(BaseModel):
     status: Literal["idle", "applying", "failed"]
+    phase: Optional[Literal["waiting", "applying"]] = None
+    command_status: Optional[str] = None
+    trigger_requested: bool = False
     requested_at: Optional[datetime] = None
     # configuration is written to SEMS and the device applies it at its next contact with SEMS
     written_at: Optional[datetime] = None
@@ -46,6 +49,7 @@ class ApplyInfo(BaseModel):
     # last_seen_at + poll interval = when the device applies the config -> countdown. It lies in the past if the
     # device is late or offline.
     next_poll_at: Optional[datetime] = None
+    # Saved settings changed the activation snapshot while its update_config command was not pending.
     # config saved after the activation was started; it's applied by the next activation
     has_newer_changes: bool = False
     last_attempt: Optional[LastApplyAttempt] = None
@@ -70,3 +74,4 @@ class ActivateConfigResponse(DeviceConfigStateResponse):
     # False if the trigger failed or wasn't requested: the device applies the config at its next scheduled poll
     apply_now_triggered: bool = False
     apply_now_error: Optional[str] = None
+    replaced_waiting: bool = False

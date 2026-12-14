@@ -22,6 +22,10 @@ SEMS_CONFIG = {
     "lan": {"lan2": {"dhcp": True}, "lan3": {"dhcp": False, "ip": "192.168.10.1", "subnet": "24"}},
     "nat": {"nat_enabled": False, "nat_rules": []},
     "port_forwarding": {"rules": []},
+    "cellular": {"cellular": False, "interface": {
+        "apn": "", "pin": "", "access_number": "", "auth_method": "",
+        "username": "", "password": "", "state": "off",
+    }},
 }
 RULE = {"name": "test", "interface": "lan3", "srcPort": 5900, "destAddr": "192.168.10.8", "destPort": 21}
 
@@ -47,7 +51,7 @@ class FakeSems:
             if self.fail_write_of == name:
                 raise SEMSError("SEMS rejected the configuration", status_code=400)
             self.writes.append((name, copy.deepcopy(config)))
-            self.config[name] = {**self.config[name], **config} if name == "lan" else copy.deepcopy(config)
+            self.config[name] = {**self.config[name], **config} if name in {"lan", "cellular"} else copy.deepcopy(config)
             self.config_update_scheduled = True
         return write
 
@@ -116,6 +120,25 @@ async def test_first_load_syncs_the_state_from_sems(client, device, sems):
     assert sems.writes == []
 
 
+async def test_existing_state_rows_gain_cellular_defaults_without_overwriting_saved_sections(
+    client, device, sems, db_session
+):
+    repo = _repo(DeviceConfigStateRepository, db_session)
+    legacy = {
+        "lan": {"lan2": {"dhcp": True}},
+        "nat": {"nat_enabled": False, "nat_rules": []},
+        "port_forwarding": {"rules": []},
+    }
+    await repo.create(DEVICE, legacy)
+
+    body = await state(client)
+
+    assert body["sections"]["lan"]["desired"] == legacy["lan"]
+    assert body["sections"]["lan"]["current"] == legacy["lan"]
+    assert body["sections"]["cellular"]["desired"] == SEMS_CONFIG["cellular"]
+    assert body["sections"]["cellular"]["current"] == SEMS_CONFIG["cellular"]
+
+
 async def test_unknown_device_is_not_found(client, sems):
     response = await client.get(f"{BASE}/state")
     assert response.status_code == 404
@@ -179,6 +202,8 @@ async def test_activate_writes_the_changed_sections_and_waits_for_the_device(cli
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["state"] == "applying"
+    assert body["apply"]["phase"] == "waiting"
+    assert body["apply"]["command_status"] is None
     assert body["apply_now_triggered"] is False
     assert body["apply"]["next_poll_at"] is not None
     # only what changed: lan2 of the LAN section, not the unchanged lan3 and not the NAT
@@ -187,7 +212,10 @@ async def test_activate_writes_the_changed_sections_and_waits_for_the_device(cli
     # the applied config stays as it is until the device confirms
     assert body["sections"]["port_forwarding"]["current"] == {"rules": []}
 
-    assert (await client.post(f"{BASE}/activate")).status_code == 409
+    duplicate = await client.post(f"{BASE}/activate")
+    assert duplicate.status_code == 200
+    assert duplicate.json()["replaced_waiting"] is False
+    assert [name for name, _ in sems.writes] == ["lan", "port_forwarding"]
 
 
 async def test_countdown_is_the_last_contact_of_the_device_plus_its_interval(client, device, sems, db_session):
@@ -205,6 +233,8 @@ async def test_countdown_is_the_last_contact_of_the_device_plus_its_interval(cli
     assert datetime.fromisoformat(apply["next_poll_at"]) == sems.last_seen + timedelta(seconds=1800)
     # every response keeps the countdown, e.g. a save while applying
     assert (await save_rule(client, srcPort=6000))["apply"]["next_poll_at"] == apply["next_poll_at"]
+    sems.last_seen += timedelta(minutes=10)
+    assert (await state(client))["apply"]["next_poll_at"] == apply["next_poll_at"]
 
 
 async def test_poll_interval_defaults_to_the_template_default_without_the_variable(client, device, sems):
@@ -242,17 +272,24 @@ async def test_device_success_stores_what_sems_holds_as_the_applied_config(clien
     body = await state(client)
 
     assert body["state"] == "up_to_date"
+    assert body["apply"]["phase"] is None
+    assert body["apply"]["trigger_requested"] is False
     assert body["sections"]["port_forwarding"]["current"] == {"rules": [RULE]}
     assert body["apply"]["last_attempt"]["status"] == "success"
 
 
-async def test_changes_saved_while_applying_are_left_for_the_next_activation(client, device, sems):
+async def test_changes_saved_while_device_applies_remain_unapplied_after_success(client, device, sems):
     await save_rule(client)
     await client.post(f"{BASE}/activate")
+    sems.commands = [sems.command("pending")]
+    assert (await state(client))["apply"]["phase"] == "applying"
 
     during = await save_rule(client, srcPort=6000)
     assert during["state"] == "applying"
+    assert during["apply"]["phase"] == "applying"
     assert during["apply"]["has_newer_changes"] is True
+    assert during["sections"]["port_forwarding"]["current"]["rules"] == []
+    assert during["sections"]["port_forwarding"]["desired"]["rules"][0]["srcPort"] == 6000
 
     sems.device_applied("success")
     body = await state(client)
@@ -351,10 +388,86 @@ async def test_apply_now_triggers_the_device_only_for_an_activated_config(client
     await save_rule(client)
     activated = await client.post(f"{BASE}/activate", params={"apply_now": "true"})
     assert activated.json()["apply_now_triggered"] is True
+    assert activated.json()["apply"]["trigger_requested"] is True
     assert sems.checks == 1
 
     assert (await client.post(f"{BASE}/apply-now")).status_code == 200
-    assert sems.checks == 2
+    assert sems.checks == 1
+
+
+async def test_waiting_save_is_desired_only_until_activate_replaces_snapshot(client, device, sems, db_session):
+    await save_rule(client)
+    activated = (await client.post(f"{BASE}/activate", params={"apply_now": "true"})).json()
+    initial_deadline = activated["apply"]["next_poll_at"]
+    initial_writes = copy.deepcopy(sems.writes)
+    repo = _repo(DeviceConfigStateRepository, db_session)
+    initial_snapshot = copy.deepcopy((await repo.get(DEVICE)).apply_snapshot)
+    assert sems.checks == 1
+
+    saved = await save_rule(client, srcPort=6000)
+
+    assert saved["apply"]["phase"] == "waiting"
+    assert saved["apply"]["next_poll_at"] == initial_deadline
+    assert saved["apply"]["has_newer_changes"] is True
+    assert saved["sections"]["port_forwarding"]["desired"]["rules"][0]["srcPort"] == 6000
+    assert sems.writes == initial_writes
+    assert sems.config["port_forwarding"]["rules"][0]["srcPort"] == 5900
+    assert (await repo.get(DEVICE)).apply_snapshot == initial_snapshot
+    assert sems.checks == 1
+
+    acknowledged = await client.post(f"{BASE}/activate", params={"apply_now": "true"})
+    assert acknowledged.status_code == 200
+    assert acknowledged.json()["replaced_waiting"] is True
+    assert acknowledged.json()["apply"]["has_newer_changes"] is False
+    assert acknowledged.json()["apply"]["next_poll_at"] == initial_deadline
+    assert acknowledged.json()["apply"]["trigger_requested"] is True
+    assert acknowledged.json()["apply_now_triggered"] is False
+    assert sems.writes[-1] == ("port_forwarding", {"rules": [{**RULE, "srcPort": 6000}]})
+    assert (await repo.get(DEVICE)).apply_snapshot["port_forwarding"]["rules"][0]["srcPort"] == 6000
+    assert sems.checks == 1
+
+
+async def test_pending_command_rejects_a_new_activation_and_apply_now(client, device, sems):
+    await save_rule(client)
+    await client.post(f"{BASE}/activate")
+    sems.commands = [sems.command("pending")]
+
+    assert (await client.post(f"{BASE}/activate")).status_code == 409
+    applying = await state(client)
+    assert applying["apply"]["phase"] == "applying"
+    assert applying["apply"]["command_status"] == "pending"
+
+    assert (await client.post(f"{BASE}/apply-now")).status_code == 409
+
+
+async def test_cellular_without_modem_is_saved_and_activated_through_state_lifecycle(client, device, sems):
+    await state(client)
+    response = await client.put(
+        f"{BASE}/desired/cellular",
+        json={"apn": "internet", "pin": "1234", "password": "secret", "state": "on"},
+    )
+
+    assert response.status_code == 200, response.text
+    section = response.json()["sections"]["cellular"]
+    assert section["desired"]["cellular"] is False
+    assert set(section["desired"]["interface"]) == {
+        "apn", "pin", "access_number", "auth_method", "username", "password", "state",
+    }
+    assert all(isinstance(value, str) for value in section["desired"]["interface"].values())
+    assert section["desired"]["interface"]["apn"] == "internet"
+    assert {change["path"] for change in section["changes"]} >= {
+        "interface.apn", "interface.pin", "interface.password", "interface.state",
+    }
+    assert all(
+        change["old"] == "<redacted>" or change["new"] == "<redacted>"
+        for change in section["changes"]
+        if change["field"] in {"pin", "password"}
+    )
+
+    activated = await client.post(f"{BASE}/activate")
+    assert activated.status_code == 200, activated.text
+    assert ("cellular", {"interface": section["desired"]["interface"]}) in sems.writes
+    assert activated.json()["apply"]["phase"] == "waiting"
 
 
 async def test_interrupted_activation_is_recovered(client, db_session, device, sems):

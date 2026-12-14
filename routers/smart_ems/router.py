@@ -150,6 +150,15 @@ async def save_desired_port_forwarding(device: str, config: PortForwardingConfig
     return await device_config.save_section(device, "port_forwarding", config, repo, template_repo)
 
 
+@smart_ems.put("/{device}/smartems/config/desired/cellular", response_model=SaveDesiredConfigResponse,
+               tags=["Smart-EMS"], response_model_exclude_none=False)
+async def save_desired_cellular(device: str, config: CellularInterface,
+                                repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                                template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
+                                _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
+    return await device_config.save_section(device, "cellular", config, repo, template_repo)
+
+
 @smart_ems.post("/{device}/smartems/config/activate", response_model=ActivateConfigResponse, tags=["Smart-EMS"],
                 response_model_exclude_none=False)
 async def activate_device_config(device: str, apply_now: bool = False,
