@@ -1,7 +1,7 @@
 """add extension core permissions
 
 Revision ID: c6e8a0b2d4f3
-Revises: b5d7f9a1c3e2
+Revises: f3a5b7c9d1e2
 Create Date: 2026-12-11
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = "c6e8a0b2d4f3"
-down_revision: Union[str, None] = "b5d7f9a1c3e2"
+down_revision: Union[str, None] = "f3a5b7c9d1e2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
