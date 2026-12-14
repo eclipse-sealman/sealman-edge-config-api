@@ -20,6 +20,11 @@ def validate_iothub_id(value: str) -> str:
     return value
 
 
+def templates_of_device_type(templates: list, device_type_id) -> list:
+    """SEMS template names are only unique per device type; keep the templates of the given device type."""
+    return [t for t in templates if str((t.get("deviceType") or {}).get("id")) == str(device_type_id)]
+
+
 def encode_iothub_id(value: str) -> str:
     # quote() leaves standalone dot segments unchanged; validate before encoding.
     return quote(validate_iothub_id(value), safe="")

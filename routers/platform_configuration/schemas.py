@@ -38,6 +38,23 @@ class ApplyTemplateVariablesResponse(BaseModel):
     variables: int
 
 
+class NetworkVariablesMigrationDevice(BaseModel):
+    device: str
+    # migrated: variables replaced | needs_attention: left as they are, see problems | failed: SEMS call failed
+    status: Literal["migrated", "needs_attention", "failed"]
+    problems: List[str] = []
+
+
+class NetworkVariablesMigrationResponse(BaseModel):
+    devices: int
+    migrated: int
+    unchanged: int
+    needs_attention: int
+    failed: int
+    # only the devices which were not left unchanged
+    results: List[NetworkVariablesMigrationDevice]
+
+
 class SemsComplianceDeviceType(BaseModel):
     name: str
     total: int

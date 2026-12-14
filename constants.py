@@ -42,6 +42,8 @@ SEMS_LOOKUP_INTERVAL = os.getenv("SEMS_LOOKUP_INTERVAL")
 DEVICE_CACHE_INTERVAL = int(
     os.getenv("DEVICE_CACHE_INTERVAL", "60")
 )  # in seconds, default 1 minute
+# how often the background job checks if devices have applied their activated configuration
+DEVICE_CONFIG_RECONCILE_INTERVAL = int(os.getenv("DEVICE_CONFIG_RECONCILE_INTERVAL", "60"))  # in seconds
 
 # Authentication Provider Configuration
 _auth_provider = os.getenv("AUTHENTICATION_PROVIDER", "keycloak").lower()
@@ -92,12 +94,21 @@ BOOTSTRAP_SEMS_TEMPLATE_NAME = os.getenv(
     "BOOTSTRAP_SEMS_TEMPLATE_NAME", "sealman-template"
 )
 BOOTSTRAP_SEMS_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_DEVICE_TYPE", "Edge gateway")
+# SEMS device type of devices which run the VPN container client; new devices get it while sems_edgegatewayvcc is true.
+BOOTSTRAP_SEMS_VCC_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_VCC_DEVICE_TYPE", "Edge gateway with VPN Container Client")
+EDGE_GATEWAY_VCC_VARIABLE = "sems_edgegatewayvcc"
+# Variables which follow the SEMS device type of a device: set when it is created, never pushed to existing devices.
+DEVICE_TYPE_BOUND_VARIABLES = frozenset({EDGE_GATEWAY_VCC_VARIABLE})
 # SEMS device variable read by the bootstrap twig; "false" drops the azure block from the rendered config.
 AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
 # SEMS device variables holding JSON objects; sent with SEMS variable type jsonObject so the twig receives them as arrays.
 CONTAINER_REGISTRY_AUTHS_VARIABLE = "container_registry_auths"
 STATIC_COMPOSE_FILES_VARIABLE = "static_compose_files"
-JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE})
+NAT_RULES_VARIABLE = "nat_rules"
+PORT_FORWARDS_VARIABLE = "port_forwards"
+JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({
+    CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE, NAT_RULES_VARIABLE, PORT_FORWARDS_VARIABLE,
+})
 # Permanent SEMS-only device used to render the bootstrap config for the platform config check; digits only to satisfy DEVICE_SERIAL_NUMBER_PATTERN.
 CONFIG_TEST_DEVICE_SERIAL = "00000000"
 CONFIG_TEST_DEVICE_NAME = "platform-config-test"
@@ -151,3 +162,6 @@ EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST = os.getenv("EXTENSIONS_HTTP_UPSTREAM_ALLOWLI
 EXTENSIONS_GRANTABLE_PERMISSIONS = os.getenv("EXTENSIONS_GRANTABLE_PERMISSIONS", "")
 # Maximum lifetime of an extension asset session (also capped by the login JWT's expiry).
 EXTENSIONS_ASSET_SESSION_TTL_SECONDS = int(os.getenv("EXTENSIONS_ASSET_SESSION_TTL_SECONDS", "600"))
+
+
+LAN_EDGE_TEMPLATE_VERSIONS=os.getenv("LAN_EDGE_TEMPLATE_VERSIONS", "")

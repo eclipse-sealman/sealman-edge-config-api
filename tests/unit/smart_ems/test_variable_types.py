@@ -22,5 +22,16 @@ def test_marks_json_object_variables_only():
     assert "variableType" not in body["variables"][0]
 
 
+def test_nat_and_port_forwarding_variables_are_json_objects():
+    body = {"variables": [
+        {"name": "nat_rules", "variableValue": "{}"},
+        {"name": "port_forwards", "variableValue": "{}"},
+    ]}
+
+    result = _with_variable_types(body)
+
+    assert [v["variableType"] for v in result["variables"]] == ["jsonObject", "jsonObject"]
+
+
 def test_body_without_variables_is_unchanged():
     assert _with_variable_types({"name": "dev"}) == {"name": "dev"}

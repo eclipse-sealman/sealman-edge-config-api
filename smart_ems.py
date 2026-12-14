@@ -6,11 +6,12 @@ import datetime
 import yaml
 from constants import (
     SEMS_URL, SEMS_USER, SEMS_PW, FIRMWARE_VERSION_PATTERN, JSON_OBJECT_TEMPLATE_VARIABLES, VARIABLE_DEVICE_TYPE_NAMES,
-    BOOTSTRAP_SEMS_TEMPLATE_NAME,
+    BOOTSTRAP_SEMS_TEMPLATE_NAME, BOOTSTRAP_SEMS_DEVICE_TYPE, BOOTSTRAP_SEMS_VCC_DEVICE_TYPE,
+    DEVICE_TYPE_BOUND_VARIABLES,
 )
 from async_requests import post_async, get_async, delete_async
 from exceptions import SEMSError, SEMSFirmwareError
-from helper import validate_and_extract_serial_number
+from helper import validate_and_extract_serial_number, templates_of_device_type
 
 
 def _with_variable_types(body: dict) -> dict:
@@ -206,6 +207,26 @@ class SmartEMS:
                 status_code=500,
             )
         return ids
+
+    @classmethod
+    async def get_device_type(cls, name: str) -> dict:
+        uri = f"{SEMS_URL}/web/api/devicetype/list"
+        device_types = await cls.get_paginated_results(uri, {"sorting": [], "filters": {}}, 300)
+        for device_type in device_types:
+            if str(device_type.get("name", "")).lower() == name.lower() and device_type.get("id") is not None:
+                return device_type
+        raise SEMSError(f"Device type '{name}' not found in SEMS", status_code=500)
+
+    @classmethod
+    async def get_device_type_id(cls, name: str):
+        return (await cls.get_device_type(name))["id"]
+
+    @classmethod
+    async def get_platform_template(cls, vcc: bool = False):
+        """Platform template and device type id of the plain or the VPN container client edge gateway."""
+        device_type_id = await cls.get_device_type_id(BOOTSTRAP_SEMS_VCC_DEVICE_TYPE if vcc else BOOTSTRAP_SEMS_DEVICE_TYPE)
+        template = await cls.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME, device_type_id)
+        return template, device_type_id
 
     @classmethod
     async def get_device_list(cls):
@@ -460,7 +481,7 @@ class SmartEMS:
             )
 
     @classmethod
-    async def get_template_by_template_name(cls, template_name):
+    async def get_template_by_template_name(cls, template_name, device_type_id=None):
         resp = {}
         uri = f"{SEMS_URL}/web/api/template/list"
         await asyncio.gather(
@@ -469,7 +490,7 @@ class SmartEMS:
                 resp,
                 _json={
                     "page": 1,
-                    "rowsPerPage": 2,
+                    "rowsPerPage": 2 if device_type_id is None else 100,
                     "sorting": [],
                     "filters": {
                         "nameFilter": {
@@ -490,23 +511,26 @@ class SmartEMS:
             )
         
         response_json = resp[uri].json()
-        if response_json.get("results") is None:
+        results = response_json.get("results")
+        if results is None:
             raise SEMSError(
                 f"Results are empty for template_name [{template_name}] in smart-ems",
                 status_code=400
             )
-        elif len(response_json.get("results")) == 0:
+        if device_type_id is not None:
+            results = templates_of_device_type(results, device_type_id)
+        if len(results) == 0:
             raise SEMSError(
                 f"Could not find template by template_name [{template_name}] in smart-ems",
                 status_code=400
             )
-        elif len(response_json.get("results")) > 1:
+        elif len(results) > 1:
             raise SEMSError(
                 f"Multiple templates found by template_name [{template_name}] in smart-ems",
                 status_code=400
             )
 
-        return response_json.get("results")[0]
+        return results[0]
 
 
     @classmethod
@@ -886,6 +910,8 @@ class SmartEMS:
     @classmethod
     async def apply_variables_to_platform_devices(cls, variables: dict, delete: list | None = None) -> int:
         """Set and delete variables on all platform-template devices; returns the number of devices targeted."""
+        variables = {name: value for name, value in variables.items() if name not in DEVICE_TYPE_BOUND_VARIABLES}
+        delete = [name for name in delete or [] if name not in DEVICE_TYPE_BOUND_VARIABLES]
         device_ids = await cls.get_platform_template_device_ids()
         if not device_ids:
             cls._log.warning(f"No devices with template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' found for batch variable update")

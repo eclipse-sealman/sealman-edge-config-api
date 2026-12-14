@@ -9,7 +9,10 @@ from db.repos.platform_functions import PlatformFunctionsRepository
 import asyncio
 from smart_ems import generate_resp_from_device_info
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
-from constants import IOT_HUB_NAME, BOOTSTRAP_SEMS_TEMPLATE_NAME, AZURE_IOT_EDGE_ENABLED_VARIABLE
+from constants import (
+    IOT_HUB_NAME, BOOTSTRAP_SEMS_TEMPLATE_NAME, AZURE_IOT_EDGE_ENABLED_VARIABLE,
+    BOOTSTRAP_SEMS_VCC_DEVICE_TYPE, EDGE_GATEWAY_VCC_VARIABLE,
+)
 from helper import encode_iothub_id, get_iothub_auth_headers
 from routers.platform_configuration.readiness import missing_required_variables, tpm_available
 from routers.platform_configuration.base_deployment import get_base_deployment
@@ -33,6 +36,17 @@ async def apply_base_deployment(
     resp = responses[url]
     if resp.status_code not in (200, 204):
         raise IoTBackendAPIError(resp.text, resp.status_code)
+
+
+async def _vpn_defaults(template: dict) -> dict:
+    """SEMS requires the VPN fields on devices of VPN device types; they default to the device type values."""
+    device_type = template.get("deviceType") or {}
+    if "virtualSubnetCidr" not in device_type or "masqueradeType" not in device_type:
+        device_type = await SmartEMS.get_device_type(BOOTSTRAP_SEMS_VCC_DEVICE_TYPE)
+    return {
+        "virtualSubnetCidr": device_type.get("virtualSubnetCidr"),
+        "masqueradeType": device_type.get("masqueradeType") or "disabled",
+    }
 
 
 async def create_device(
@@ -72,6 +86,11 @@ async def create_device(
         raise APIError(f"Device {device_id} already exists", 409)
 
     sems_device = await SmartEMS.get_device_by_serial(device_id, require_template=False)
+    # An already existing SEMS device keeps its device type; new ones follow the global switch.
+    if sems_device:
+        vcc = (sems_device.get("deviceType") or {}).get("name") == BOOTSTRAP_SEMS_VCC_DEVICE_TYPE
+    else:
+        vcc = platform_variables.get(EDGE_GATEWAY_VCC_VARIABLE) == "true"
     if is_dps and not registration_id and not (sems_device and sems_device.get("registrationId")):
         raise APIError(
             "No registration ID entered and device is not already provisioned", 400
@@ -136,17 +155,19 @@ async def create_device(
         if not is_dps:
             device_variables["device_connection_string"] = connection_string
 
-        template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
+        template, device_type_id = await SmartEMS.get_platform_template(vcc)
         template_id = template.get("id")
         if template_id is None:
             raise APIError(f"SEMS template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' not found", 500)
-        logger.info(f"Found template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' with id: {template_id}")
+        logger.info(f"Found template '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' with id: {template_id} (vpn container client: {vcc})")
 
         # The device always gets the platform template, so it always receives the global variables.
         variables_to_set = dict(global_variables)
         if is_dps:
             variables_to_set.pop("device_connection_string", None)
         variables_to_set.update(device_variables)
+        # The template renders the VPN container client from the actual device type, not from the global switch.
+        variables_to_set[EDGE_GATEWAY_VCC_VARIABLE] = "true" if vcc else "false"
 
         # Remove empty values before sending to SEMS.
         variables_to_set = {k: str(v) for k, v in variables_to_set.items() if v}
@@ -188,7 +209,8 @@ async def create_device(
                 "endorsementKey": body.get("endorsementKey"),
                 "hardwareVersion": body.get("hardwareVersion"),
                 "description": body.get("description", ""),
-                "deviceType": str(template.get("deviceType", {}).get("id", 9)),
+                "deviceType": str(device_type_id),
+                **(await _vpn_defaults(template) if vcc else {}),
                 "variables": [
                     {"name": name, "variableValue": value}
                     for name, value in variables_to_set.items()
