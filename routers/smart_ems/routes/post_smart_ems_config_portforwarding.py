@@ -1,8 +1,9 @@
-import re
 from helper import DeviceInfo, TemplateVariables
 from smart_ems import SmartEMS, generate_resp_from_device_info
 from exceptions import SEMSError
-from routers.smart_ems.config_validation import validate_port_forwarding_rules
+from routers.smart_ems.config_validation import validate_interfaces_available, validate_port_forwarding_rules
+from routers.smart_ems.interfaces import lan_interfaces_for_hardware
+from routers.smart_ems.network_variables import write_port_forwarding_rules
 from routers.smart_ems.schemas import PortForwardingConfig
 
 
@@ -17,28 +18,11 @@ async def post_smart_ems_config_portforwarding(device: str, config: PortForwardi
     device_info.check_eligibility()
     device_id = device_info.get()["id"]
 
+    validate_interfaces_available((rule.interface for rule in rules),
+                                  lan_interfaces_for_hardware(device_by_serial.get("hardwareVersion")))
+
     device_variables_dict = device_info.get_device_variables_dict()
-
-    keys_to_remove = [
-        key for key in device_variables_dict
-        if re.match(r"^pfwd_(name|value)_\d+$", key)
-    ]
-    for key in keys_to_remove:
-        del device_variables_dict[key]
-
-    for i, rule in enumerate(rules, start=1):
-        name_key = f"pfwd_name_{i}"
-        value_key = f"pfwd_value_{i}"
-
-        value = (
-            f"iifname {rule.interface} tcp dport {rule.srcPort} "
-            f"dnat to {rule.destAddr}:{rule.destPort}"
-        )
-
-        device_variables_dict.update({
-            name_key: rule.name,
-            value_key: value
-        })
+    write_port_forwarding_rules(device_variables_dict, rules)
 
     device_variables = TemplateVariables()
     device_variables.add_from_dict(device_variables_dict)

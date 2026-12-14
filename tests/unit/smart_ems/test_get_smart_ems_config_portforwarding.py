@@ -79,3 +79,24 @@ async def test_get_smart_ems_config_portforwarding_invalid_format(mock_device_in
 
     # invalid regex → rule should be ignored
     assert result.rules == []
+
+
+@pytest.mark.asyncio
+async def test_get_smart_ems_config_portforwarding_reads_the_port_forwards_variable(mock_device_info, mocker):
+    mock_device_info["variables"] = [{
+        "name": "port_forwards",
+        "variableValue": json.dumps({
+            "web": {"from": "lan2", "protocol": "both", "src_port": 8080, "dest_addr": "192.168.1.10",
+                    "dest_port": 80},
+            "ssh": {"from": "lan1", "src_port": 2222, "dest_addr": "192.168.1.11"},
+        }),
+    }]
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
+    result = await get_smart_ems_config_portforwarding("test_device")
+
+    assert [(r.name, r.interface, r.protocol, r.srcPort, str(r.destAddr), r.destPort) for r in result.rules] == [
+        ("web", "lan2", "both", 8080, "192.168.1.10", 80),
+        # protocol defaults to tcp, the destination port to the source port
+        ("ssh", "lan1", "tcp", 2222, "192.168.1.11", 2222),
+    ]

@@ -1,4 +1,22 @@
 {
+    {# EG800 has only lan1 and lan2; hardwareVersion is a SEMS built-in. #}
+    {% set lan_ifaces = hardwareVersion|default('') == 'EG800' ? ['lan1', 'lan2'] : ['lan1', 'lan2', 'lan3'] %}
+    {# lan1 is static (default 192.168.2.1/24) unless dhcp_lan_1 is 'true'. #}
+    {% set lan1_dhcp = dhcp_lan_1|default('false') == 'true' %}
+    {# nat_rules (jsonObject): {"<name>": {"from": "lan1|lan2|lan3", "to": "lan1|lan2|lan3", "external_ip": "...", "internal_ip": "...", "mode": "both|dnat|snat"}}. Entries missing a required field are skipped; mode defaults to both. #}
+    {% set nat_list = [] %}
+    {% for name, rule in nat_rules|default({}) %}
+    {% if rule.from is defined and rule.to is defined and rule.external_ip is defined and rule.internal_ip is defined and rule.from in lan_ifaces and rule.to in lan_ifaces %}
+    {% set nat_list = nat_list|merge([{'name': name, 'from': rule.from, 'to': rule.to, 'ext': rule.external_ip, 'int': rule.internal_ip, 'mode': rule.mode|default('both')}]) %}
+    {% endif %}
+    {% endfor %}
+    {# port_forwards (jsonObject): {"<name>": {"from": "lan1|lan2|lan3", "protocol": "tcp|udp|both", "src_port": 8080, "dest_addr": "<ip>", "dest_port": 80}}. Entries missing from/src_port/dest_addr are skipped; protocol defaults to tcp, dest_port to src_port. #}
+    {% set pf_list = [] %}
+    {% for name, rule in port_forwards|default({}) %}
+    {% if rule.from is defined and rule.src_port is defined and rule.dest_addr is defined and rule.from in lan_ifaces and rule.protocol|default('tcp') in ['tcp', 'udp', 'both'] %}
+    {% set pf_list = pf_list|merge([{'name': name, 'from': rule.from, 'proto': rule.protocol|default('tcp'), 'src_port': rule.src_port, 'dest_addr': rule.dest_addr, 'dest_port': rule.dest_port|default(rule.src_port)}]) %}
+    {% endif %}
+    {% endfor %}
     {# Devices without azure_provisioning (e.g. SEMS devices that predate it) get no azure block: their provisioning is unknown. #}
     {% if azure_provisioning is defined and azure_provisioning in ['manual', 'dps'] and azure_iot_edge_enabled|default('true') != 'false' %}
     "azure": {
@@ -69,8 +87,8 @@
     "proxy_servers": {},
     "motd": "",
     "date_time": {
-        "ntp_server": "",
-        "fallback_servers": "0.de.pool.ntp.org 1.de.pool.ntp.org 2.de.pool.ntp.org 3.de.pool.ntp.org",
+        "ntp_server": "{{ ntp_server | default('') }}",
+        "fallback_servers": "{{ fallback_servers | default('0.de.pool.ntp.org 1.de.pool.ntp.org 2.de.pool.ntp.org 3.de.pool.ntp.org') }}",
         "interval_minimum": 32,
         "interval_maximum": 2048,
         "ntp_enabled": true,
@@ -92,20 +110,21 @@
         },
         {% else %}{% endif %}
         "lan1": {
-            "dhcp": false,
+            "dhcp": {% if lan1_dhcp %}true{% else %}false{% endif %},
             "ip": [
-                "192.168.2.1"
+                "{% if not lan1_dhcp %}{{ ip_lan_1 | default('192.168.2.1') }}{% endif %}"
             ],
             "subnet": [
-                "24"
+                "{% if not lan1_dhcp %}{{ subnet_lan_1 | default('24') }}{% endif %}"
             ],
-            "gateway": null,
-            "dns": null,
-            "current_ip": "192.168.2.1",
-            "current_subnet": "24",
-            "current_gateway": null,
-            "current_dns": null
+            "gateway": {% if gw_lan_1 is defined and not lan1_dhcp %}"{{ gw_lan_1 }}"{% else %}null{% endif %},
+            "dns": {% if dns_lan_1 is defined and not lan1_dhcp %}"{{ dns_lan_1 }}"{% else %}null{% endif %}{% if not lan1_dhcp %},
+            "current_ip": "{{ ip_lan_1 | default('192.168.2.1') }}",
+            "current_subnet": "{{ subnet_lan_1 | default('24') }}",
+            "current_gateway": {% if gw_lan_1 is defined %}"{{ gw_lan_1 }}"{% else %}null{% endif %},
+            "current_dns": {% if dns_lan_1 is defined %}"{{ dns_lan_1 }}"{% else %}null{% endif %}{% endif %}
         },
+        {% if 'lan3' in lan_ifaces %}
         "lan3": {
             "dhcp": {% if ip_lan_3 is defined %}false{% else %}true{% endif %},
             "ip": [
@@ -117,6 +136,7 @@
             "gateway": {% if gw_lan_3 is defined %}"{{ gw_lan_3 }}"{% else %}null{% endif %},
             "dns": {% if dns_lan_3 is defined %}"{{ dns_lan_3 }}"{% else %}null{% endif %}
             },
+        {% endif %}
         "lan2": {
             "dhcp": {% if ip_lan_2 is defined %}false{% else %}true{% endif %},
             "ip": [
@@ -130,91 +150,23 @@
             }
     },
     "vlans": {
-        "lan2": {
-            {% if nat_enabled is defined %}
-            {% if nat_machine_1_lan2 is defined and nat_machine_1 is defined %}
-            "lan2_1": {
-                "ip": "{{ nat_machine_1_lan2 }}",
+        {% for iface in lan_ifaces %}
+        {% if not loop.first %},{% endif %}
+        "{{ iface }}": {
+            {% set vlan_first = true %}
+            {% for r in nat_list %}
+            {% if r['from'] == iface and r['mode'] != 'snat' %}
+            {% if not vlan_first %},{% endif %}
+            "{{ iface }}_{{ loop.index }}": {
+                "ip": "{{ r['ext'] }}",
                 "subnet": 32,
                 "gateway": ""
             }
-            {% else %}{% endif %}
-            {% if nat_machine_2_lan2 is defined and nat_machine_2 is defined  %}
-            ,
-            "lan2_2": {
-                "ip": "{{ nat_machine_2_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-            {% if nat_machine_3_lan2 is defined and nat_machine_3 is defined %}
-            ,
-            "lan2_3": {
-                "ip": "{{ nat_machine_3_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_4_lan2 is defined and nat_machine_4 is defined %}
-            ,
-            "lan2_4": {
-                "ip": "{{ nat_machine_4_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_5_lan2 is defined and nat_machine_5 is defined %}
-            ,
-            "lan2_5": {
-                "ip": "{{ nat_machine_5_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_6_lan2 is defined and nat_machine_6 is defined %}
-            ,
-            "lan2_6": {
-                "ip": "{{ nat_machine_6_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_7_lan2 is defined and nat_machine_7 is defined %}
-            ,
-            "lan2_7": {
-                "ip": "{{ nat_machine_7_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_8_lan2 is defined and nat_machine_8 is defined %}
-            ,
-            "lan2_8": {
-                "ip": "{{ nat_machine_8_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_9_lan2 is defined and nat_machine_9 is defined %}
-            ,
-            "lan2_9": {
-                "ip": "{{ nat_machine_9_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-{% if nat_machine_10_lan2 is defined and nat_machine_10 is defined %}
-            ,
-            "lan2_10": {
-                "ip": "{{ nat_machine_10_lan2 }}",
-                "subnet": 32,
-                "gateway": ""
-            }
-            {% else %}{% endif %}
-            {% else %}{% endif %}
-        },
-        "lan3": {},
-        "lan1": {}
+            {% set vlan_first = false %}
+            {% endif %}
+            {% endfor %}
+        }
+        {% endfor %}
     },
     "static_routing": {
         "enabled": false,
@@ -238,140 +190,40 @@
 
                             "mgmtd": {
                               
-                                {% if pfwd_name_1 is defined %}
-                                "110_{{pfwd_name_1}}": {
-                                    "contents": "{{pfwd_value_1}}"
+                                {% for r in pf_list %}
+                                {% if not loop.first %},{% endif %}
+                                "{{ 110 + loop.index0 }}_{{ r['name'] }}": {
+                                    "contents": "iifname {{ r['from'] }} {% if r['proto'] == 'both' %}meta l4proto { tcp, udp } th{% else %}{{ r['proto'] }}{% endif %} dport {{ r['src_port'] }} dnat to {{ r['dest_addr'] }}:{{ r['dest_port'] }}"
                                 }
-                                {% endif %}
-                                {% if pfwd_name_2 is defined %}
-                                ,
-                                "111_{{pfwd_name_2}}": {
-                                    "contents": "{{pfwd_value_2}}"
-                                }
-                                {% endif %}
+                                {% endfor %}
 
-                                {% if pfwd_name_3 is defined %}
-                                ,
-                                "112_{{pfwd_name_3}}": {
-                                    "contents": "{{pfwd_value_3}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_4 is defined %}
-                                ,
-                                "113_{{pfwd_name_4}}": {
-                                    "contents": "{{pfwd_value_4}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_5 is defined %}
-                                ,
-                                "114_{{pfwd_name_5}}": {
-                                    "contents": "{{pfwd_value_5}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_6 is defined %}
-                                ,
-                                "115_{{pfwd_name_6}}": {
-                                    "contents": "{{pfwd_value_6}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_7 is defined %}
-                                ,
-                                "116_{{pfwd_name_7}}": {
-                                    "contents": "{{pfwd_value_7}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_8 is defined %}
-                                ,
-                                "117_{{pfwd_name_8}}": {
-                                    "contents": "{{pfwd_value_8}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_9 is defined %}
-                                ,
-                                "118_{{pfwd_name_9}}": {
-                                    "contents": "{{pfwd_value_9}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_10 is defined %}
-                                ,
-                                "119_{{pfwd_name_10}}": {
-                                    "contents": "{{pfwd_value_10}}"
-                                }
-                                {% endif %}
 
-                                {% if pfwd_name_1 is defined and nat_machine_1 is defined and nat_enabled is defined %}
-                                ,
-                                {% endif %}
 
-{% if nat_enabled is defined %}
 
-                                {% if nat_machine_1 is defined %}
-                                "1100_{{nat_machine_1}}": {
-                                    "contents": "ip daddr {{nat_machine_1_lan2}} dnat to {{nat_machine_1_lan3}}"
+
+
+
+
+
+
+
+                                {% set nat_first = pf_list|length == 0 %}
+                                {% for r in nat_list %}
+                                {% if r['mode'] != 'snat' %}
+                                {% if not nat_first %},{% endif %}
+                                "{{ (loop.index + 10) * 100 }}_{{ r['name'] }}": {
+                                    "contents": "iifname {{ r['from'] }} ip daddr {{ r['ext'] }} dnat to {{ r['int'] }}"
                                 }
+                                {% set nat_first = false %}
                                 {% endif %}
-                                {% if nat_machine_2 is defined %}
-                                ,
-                                "1200_{{nat_machine_2}}": {
-                                    "contents": "ip daddr {{nat_machine_2_lan2}} dnat to {{nat_machine_2_lan3}}"
-                                }
-                                {% endif %}
-{% if nat_machine_3 is defined %}
-,
-"1300_{{nat_machine_3}}": {
-                                    "contents": "ip daddr {{nat_machine_3_lan2}} dnat to {{nat_machine_3_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_4 is defined %}
-,
-"1400_{{nat_machine_4}}": {
-                                    "contents": "ip daddr {{nat_machine_4_lan2}} dnat to {{nat_machine_4_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_5 is defined %}
-,
-"1500_{{nat_machine_5}}": {
-                                    "contents": "ip daddr {{nat_machine_5_lan2}} dnat to {{nat_machine_5_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_6 is defined %}
-,
-"1600_{{nat_machine_6}}": {
-                                    "contents": "ip daddr {{nat_machine_6_lan2}} dnat to {{nat_machine_6_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_7 is defined %}
-,
-"1700_{{nat_machine_7}}": {
-                                    "contents": "ip daddr {{nat_machine_7_lan2}} dnat to {{nat_machine_7_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_8 is defined %}
-,
-"1800_{{nat_machine_8}}": {
-                                    "contents": "ip daddr {{nat_machine_8_lan2}} dnat to {{nat_machine_8_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_9 is defined %}
-,
-"1900_{{nat_machine_9}}": {
-                                    "contents": "ip daddr {{nat_machine_9_lan2}} dnat to {{nat_machine_9_lan3}}"
-                                }
-{% endif %}
-{% if nat_machine_10 is defined %}
-,
-"2000_{{nat_machine_10}}": {
-                                    "contents": "ip daddr {{nat_machine_10_lan2}} dnat to {{nat_machine_10_lan3}}"
-                                }
-{% endif %}
-{% endif %}
+                                {% endfor %}
                             },
 
                            
@@ -385,85 +237,22 @@
                                 },
                                 "1100_masquerade_lan2": {
                                     "contents": "oifname lan2 masquerade"
-                                },
+                                }
+                                {% if 'lan3' in lan_ifaces %}
+                                ,
                                 "1200_masquerade_lan3": {
                                     "contents": "oifname lan3 masquerade"
                                 }
+                                {% endif %}
                                 {#- -----Setting 1:1 NAT----- -#}
-                                {% if nat_enabled is defined %}
-
-                                {% if nat_machine_1 is defined %}
+                                {% for r in nat_list %}
+                                {% if r['mode'] != 'dnat' %}
                                 ,
-                                "2100_{{nat_machine_1}}": {
-                                    "contents": "ip saddr {{nat_machine_1_lan3}} snat to {{nat_machine_1_lan2}}"
+                                "{{ (loop.index + 20) * 100 }}_{{ r['name'] }}": {
+                                    "contents": "iifname {{ r['to'] }} oifname {{ r['from'] }} ip saddr {{ r['int'] }} snat to {{ r['ext'] }}"
                                 }
                                 {% endif %}
-
-                                {% if nat_machine_2 is defined %}
-                                ,
-                                "2200_{{nat_machine_2}}": {
-                                    "contents": "ip saddr {{nat_machine_2_lan3}} snat to {{nat_machine_2_lan2}}"
-                                }
-                                {% endif %}
-
-                                {% if nat_machine_3 is defined %}
-,
-"2300_{{nat_machine_3}}": {
-                                    "contents": "ip saddr {{nat_machine_3_lan3}} snat to {{nat_machine_3_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_4 is defined %}
-,
-"2400_{{nat_machine_4}}": {
-                                    "contents": "ip saddr {{nat_machine_4_lan3}} snat to {{nat_machine_4_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_5 is defined %}
-,
-"2500_{{nat_machine_5}}": {
-                                    "contents": "ip saddr {{nat_machine_5_lan3}} snat to {{nat_machine_5_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_6 is defined %}
-,
-"2600_{{nat_machine_6}}": {
-                                    "contents": "ip saddr {{nat_machine_6_lan3}} snat to {{nat_machine_6_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_7 is defined %}
-,
-"2700_{{nat_machine_7}}": {
-                                    "contents": "ip saddr {{nat_machine_7_lan3}} snat to {{nat_machine_7_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_8 is defined %}
-,
-"2800_{{nat_machine_8}}": {
-                                    "contents": "ip saddr {{nat_machine_8_lan3}} snat to {{nat_machine_8_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_9 is defined %}
-,
-"2900_{{nat_machine_9}}": {
-                                    "contents": "ip saddr {{nat_machine_9_lan3}} snat to {{nat_machine_9_lan2}}"
-                                }
-{% endif %}
-
-                                {% if nat_machine_10 is defined %}
-,
-"3000_{{nat_machine_10}}": {
-                                    "contents": "ip saddr {{nat_machine_10_lan3}} snat to {{nat_machine_10_lan2}}"
-                                }
-{% endif %}
-
-                                {% endif %}
-
+                                {% endfor %}
 
                             },
                             "policy": "accept"
@@ -542,10 +331,17 @@
                                 ,
                                 "1400_fw_allow_opcua_4840": {"contents": "tcp dport 4840 accept"}
                                 {% endif %}
+                                {% for fw_pair in [['lan3', 'lan2'], ['lan2', 'lan3'], ['lan1', 'lan2'], ['lan2', 'lan1'], ['lan1', 'lan3'], ['lan3', 'lan1']] %}
+                                {% set fw_var = 'fw_forward_' ~ fw_pair[0] ~ '_to_' ~ fw_pair[1] %}
+                                {# Only lan3 -> lan2 is dropped by default; any other value than drop/accept (e.g. none) renders no rule. #}
+                                {% set fw_action = _context[fw_var] is defined ? _context[fw_var] : (loop.first ? 'drop' : 'none') %}
+                                {% if fw_action in ['drop', 'accept'] and fw_pair[0] in lan_ifaces and fw_pair[1] in lan_ifaces %}
                                 ,
-                                "1500_drop_lan3_to_lan2": {
-                                    "contents": "iifname lan3 oifname lan2  drop"
+                                "{{ 1500 + loop.index0 * 10 }}_{{ fw_action }}_{{ fw_pair[0] }}_to_{{ fw_pair[1] }}": {
+                                    "contents": "iifname {{ fw_pair[0] }} oifname {{ fw_pair[1] }} {{ fw_action }}"
                                 }
+                                {% endif %}
+                                {% endfor %}
                             },
                             "policy": "accept"
                         }
@@ -559,13 +355,13 @@
         "dockerdns": [],
         "params": {},        
         {# static_compose_files and container_registry_auths are jsonObject variables; SEMS has already JSON-escaped their string values #}
-<<<<<<< Updated upstream
-=======
         {% set vpncc_on = vpncc_enabled|default(sems_edgegatewayvcc|default('false')) == 'true' %}
->>>>>>> Stashed changes
         "compose_files": {
+            {% if vpncc_on %}
+            "vpncontainerclient": "version: \"2.1\"\n\nservices:\n  vpncontainerclient:\n    image: \"{{ vpncc_image | default('welotec/vpncc:latest') }}\"\n    container_name: vpncontainerclient\n    network_mode: host\n    restart: unless-stopped\n    environment:\n      INITIAL_NAME: \"{{ serialNumber }}\"\n      VSS_ADDRESS: \"{{ vpncc_vss_address | default(sems_device_url | default('sems.localhost')) }}\"\n      VSS_API_USER: \"{{ vpncc_api_user | default('vpn-container-client') }}\"\n      VSS_API_KEY: \"{{ vpncc_api_key | default('1234') }}\"\n      VSS_LOG_LEVEL: info\n      VSS_SEND_LOG_LEVEL: info\n      VSS_CONTACT_INTERVAL: 300\n      VSS_SEND_LOGS_INTERVAL: 300\n      DISABLE_IPTABLES_PURGE: \"false\"\n      IPTABLES_MASQ_TYPE: \"disabled\"\n    cap_add:\n      - NET_ADMIN\n    volumes:\n      - /proc/sys/net/ipv4/ip_forward:/ip_forward\n      - \"filestorage:/filestorage\"\n    devices:\n      - /dev/net/tun:/dev/net/tun\nvolumes:\n  filestorage:\n    name: vpncontainerclient-volume-filestorage"
+            {% endif %}
             {% for stack, content in static_compose_files|default({}) %}
-            {% if not loop.first %},{% endif %}
+            {% if vpncc_on or not loop.first %},{% endif %}
             "{{ stack }}": "{{ content }}"
             {% endfor %}
         },
@@ -581,8 +377,13 @@
         }
     },
     "smartems": {
-        "username": "{{sems_device_user | default('edgeGateway')}}",
-        "password": "{{sems_device_password | default('123456')}}",
+        {% if device_authenticationPlain is defined %}
+            "username": "auth",
+            "password": "{{ device_authenticationPlain }}",
+        {% else %}
+            "username": "{{sems_device_user | default('edgeGateway')}}",
+            "password": "{{sems_device_password | default('123456')}}",
+        {% endif %}
         "url": "{{ sems_device_url | default('sems.localhost') }}",
         "pollingInterval": {{ sems_polling_interval | default('600') }},
         "edgegatewayvcc": {{ sems_edgegatewayvcc | default('false') }},

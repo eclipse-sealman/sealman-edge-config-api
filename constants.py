@@ -104,7 +104,11 @@ AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
 # SEMS device variables holding JSON objects; sent with SEMS variable type jsonObject so the twig receives them as arrays.
 CONTAINER_REGISTRY_AUTHS_VARIABLE = "container_registry_auths"
 STATIC_COMPOSE_FILES_VARIABLE = "static_compose_files"
-JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE})
+NAT_RULES_VARIABLE = "nat_rules"
+PORT_FORWARDS_VARIABLE = "port_forwards"
+JSON_OBJECT_TEMPLATE_VARIABLES = frozenset({
+    CONTAINER_REGISTRY_AUTHS_VARIABLE, STATIC_COMPOSE_FILES_VARIABLE, NAT_RULES_VARIABLE, PORT_FORWARDS_VARIABLE,
+})
 # Permanent SEMS-only device used to render the bootstrap config for the platform config check; digits only to satisfy DEVICE_SERIAL_NUMBER_PATTERN.
 CONFIG_TEST_DEVICE_SERIAL = "00000000"
 CONFIG_TEST_DEVICE_NAME = "platform-config-test"

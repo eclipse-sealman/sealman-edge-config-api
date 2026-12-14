@@ -1,7 +1,8 @@
 from routers.smart_ems.schemas import LanInterface, SemsUpdateLan
 from smart_ems import SmartEMS, generate_resp_from_device_info
 from exceptions import UnmatchedDependency
-from routers.smart_ems.config_validation import validate_lan_interface
+from routers.smart_ems.config_validation import validate_interfaces_available, validate_lan_interface
+from routers.smart_ems.interfaces import lan_interfaces_for_hardware
 from constants import LAN_EDGE_TEMPLATE_VERSIONS
 from exceptions import UnmatchedDependency, InvalidInputError
 from constants import BOOTSTRAP_SEMS_TEMPLATE_NAME
@@ -28,7 +29,10 @@ async def post_smart_ems_update_lan(device: str, request: SemsUpdateLan):
     body = generate_resp_from_device_info(device_info)
 
     resp = {"updatedInterfaces": {}}
-    interface_name_map = {"lan2": "lan_2", "lan3": "lan_3"}
+    interface_name_map = {"lan1": "lan_1", "lan2": "lan_2", "lan3": "lan_3"}
+    validate_interfaces_available(
+        (name for name in interface_name_map if getattr(request, name) is not None),
+        lan_interfaces_for_hardware(device_info.get("hardwareVersion")))
 
     device_variables = body["variables"]
 
@@ -47,6 +51,10 @@ async def post_smart_ems_update_lan(device: str, request: SemsUpdateLan):
         if_template_name = interface_name_map[if_name]
 
         validate_lan_interface(if_name, interface)
+
+        if if_name == "lan1":
+            # lan1 is static unless this variable is set (the SEMS config template has no DHCP flag otherwise)
+            update_device_var("dhcp_lan_1", "true" if interface.dhcp else None)
 
         # configure interface
         if interface.dhcp:
@@ -75,6 +83,8 @@ async def post_smart_ems_update_lan(device: str, request: SemsUpdateLan):
 
         resp["updatedInterfaces"].update({if_name: interface_data})
 
+    if request.lan1 is not None:
+        update_interface("lan1", request.lan1)
     if request.lan2 is not None:
         update_interface("lan2", request.lan2)
     if request.lan3 is not None:

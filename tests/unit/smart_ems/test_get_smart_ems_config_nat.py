@@ -90,3 +90,43 @@ async def test_get_smart_ems_config_nat_template_unsupported(mock_device_info, m
                         f" template. Currently <unsupported version> is in use")
     assert str(excinfo.value) == expected_message
     assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_get_smart_ems_config_nat_reads_the_nat_rules_variable(mock_device_info, mocker):
+    mock_device_info["variables"] = [{
+        "name": "nat_rules",
+        "variableValue": json.dumps({
+            "machine1": {"from": "lan1", "to": "lan2", "external_ip": "192.168.2.20",
+                         "internal_ip": "192.168.178.5", "mode": "snat"},
+            "machine2": {"from": "lan2", "to": "lan3", "external_ip": "192.168.178.202",
+                         "internal_ip": "172.22.220.101"},
+        }),
+    }]
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
+    result = await get_smart_ems_config_nat("test_device")
+
+    assert result.nat_enabled
+    assert result.get_nat_rules() == [
+        NatRule(name="machine1", extIp="192.168.2.20", intIp="192.168.178.5",
+                fromInterface="lan1", toInterface="lan2", mode="snat"),
+        NatRule(name="machine2", extIp="192.168.178.202", intIp="172.22.220.101"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_smart_ems_config_nat_new_variable_wins_over_the_former_ones(mock_device_info, mocker):
+    mock_device_info["variables"] = [
+        {"name": "nat_enabled", "variableValue": "true"},
+        {"name": "nat_machine_1", "variableValue": "old"},
+        {"name": "nat_machine_1_lan2", "variableValue": "192.168.178.201"},
+        {"name": "nat_machine_1_lan3", "variableValue": "172.22.220.100"},
+        {"name": "nat_rules", "variableValue": "{}"},
+    ]
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
+    result = await get_smart_ems_config_nat("test_device")
+
+    assert not result.nat_enabled
+    assert result.get_nat_rules() == []

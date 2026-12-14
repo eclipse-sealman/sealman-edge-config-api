@@ -1,6 +1,6 @@
-import re
 from helper import DeviceInfo
 from smart_ems import SmartEMS
+from ..network_variables import read_port_forwarding_rules
 from ..schemas import PortForwardingConfig
 
 
@@ -10,34 +10,4 @@ async def get_smart_ems_config_portforwarding(device: str):
 
     device_info.check_eligibility()
 
-    device_variables_dict = device_info.get_device_variables_dict()
-    rules = []
-
-    index = 1
-    while True:
-        name_key = f"pfwd_name_{index}"
-        value_key = f"pfwd_value_{index}"
-
-        if name_key not in device_variables_dict or value_key not in device_variables_dict:
-            break
-
-        name = device_variables_dict.get(name_key)
-        value = device_variables_dict.get(value_key)
-
-        match = re.match(
-            r"iifname (\w+) tcp dport (\d+) dnat to ([\d\.]+):(\d+)",
-            value
-        )
-
-        if match:
-            rules.append({
-                "name": name,
-                "interface": match.group(1),
-                "srcPort": int(match.group(2)),
-                "destAddr": match.group(3),
-                "destPort": int(match.group(4))
-            })
-
-        index += 1
-
-    return PortForwardingConfig(rules=rules)
+    return PortForwardingConfig(rules=read_port_forwarding_rules(device_info.get_device_variables_dict()))

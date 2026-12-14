@@ -89,15 +89,13 @@ The `azure` block is rendered only if `azure_provisioning` is `manual` or `dps` 
 
 `sems_device_url` (default `sems.localhost`), `sems_polling_interval` (`600`), `sems_edgegatewayvcc` (`false`), `sems_skip_ssl_verification` (`false`), `sems_certificate` (empty).
 
-`sems_edgegatewayvcc` is `true` on devices of the SEMS device type `Edge gateway with VPN Container Client`. The global value only selects the device type of newly created devices (the platform creates both device types with the same template content); it is set per device at creation and never pushed to existing devices.
-
 Credentials: if `device_authenticationPlain` is set, user `auth` with that password is used. Otherwise `sems_device_user` (default `edgeGateway`) and `sems_device_password` (default `123456`).
 
 ## Containers
 
 - `static_compose_files` (jsonObject `{"<stack>": "<compose YAML>"}`): extra compose stacks.
 - `container_registry_auths` (jsonObject `{"<registry>": {"auth": "<base64 user:pass>"}}`): registry logins.
-- VPN container client (stack `vpncontainerclient`): rendered if `vpncc_enabled` is `true`; defaults to the value of `sems_edgegatewayvcc`.
+- VPN container client (stack `vpncontainerclient`): rendered only if `vpncc_enabled` is `true`.
 
 | Variable | Default |
 |---|---|

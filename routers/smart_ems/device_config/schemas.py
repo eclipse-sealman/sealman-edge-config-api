@@ -63,6 +63,8 @@ class DeviceConfigStateResponse(BaseModel):
     has_unapplied_changes: bool
     changed_sections: List[str]
     sections: Dict[str, SectionState]
+    # LAN interfaces the device has (an EG800 has lan1 and lan2 only)
+    lan_interfaces: List[str] = ["lan1", "lan2", "lan3"]
     apply: ApplyInfo
 
 

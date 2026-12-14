@@ -19,7 +19,7 @@
   sems_device_user            string                      default: 'edgeGateway'
   sems_device_password        string                      default: '123456'
   sems_polling_interval       integer (seconds)           default: '600'
-  sems_edgegatewayvcc         "true" | "false"            default: 'false'; PER DEVICE: set at creation to match the SEMS device type (true = 'Edge gateway with VPN Container Client'); the global value only selects the type of new devices and is never pushed to existing ones
+  sems_edgegatewayvcc         "true" | "false"            default: 'false'
   sems_skip_ssl_verification  "true" | "false"            default: 'false'
   sems_certificate            string (PEM)                default: ''
 
@@ -98,12 +98,11 @@
   device_authenticationPlain  string                      if defined: smartems.username 'auth' + this password; overrides sems_device_user / sems_device_password
 
   -- VPN container client (compose stack "vpncontainerclient") --
-  vpncc_enabled               "true" | "false"            default: value of sems_edgegatewayvcc (devices of type 'Edge gateway with VPN Container Client'); only 'true' renders the stack
+  vpncc_enabled               "true"                      default: not rendered; only the value 'true' renders the stack
   vpncc_image                 string                      container image; default: 'welotec/vpncc:latest'
   vpncc_vss_address           string                      VSS_ADDRESS; default: value of sems_device_url (else 'sems.localhost')
   vpncc_api_user              string                      VSS_API_USER; default: 'vpn-container-client'
   vpncc_api_key               string                      VSS_API_KEY; default: '1234'
-  The vpncc_image / vpncc_vss_address / vpncc_api_user / vpncc_api_key variables are global platform variables.
 
   -- Cellular --
   cellular                    defined -> renders the cellular1 block (cellular_* variables above)

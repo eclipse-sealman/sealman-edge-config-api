@@ -25,7 +25,9 @@ from .schemas import (SemsInfo2, SemsFirmwareStatus,
                       GeneratedDeviceConfig, NatConfig, DefaultSmartEMSTemplate, ApplyDefaultTemplateResult)
 from .routes.post_smart_ems_config_portforwarding import post_smart_ems_config_portforwarding
 from .routes.get_smart_ems_config_portforwarding import get_smart_ems_config_portforwarding
-from .schemas import PortForwardingConfig
+from .routes.post_smart_ems_config_ntp import post_smart_ems_config_ntp
+from .routes.get_smart_ems_config_ntp import get_smart_ems_config_ntp
+from .schemas import NtpConfig, PortForwardingConfig
 from .device_config import service as device_config
 from .device_config.schemas import ActivateConfigResponse, DeviceConfigStateResponse, SaveDesiredConfigResponse
 
@@ -111,6 +113,18 @@ async def get_port_forwarding(device: str,
     return await get_smart_ems_config_portforwarding(device)
 
 
+@smart_ems.post("/{device}/smartems/config/ntp", response_model=NtpConfig, tags=["Smart-EMS"])
+async def set_ntp(device: str, config: NtpConfig,
+                  _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
+    return await post_smart_ems_config_ntp(device, config)
+
+
+@smart_ems.get("/{device}/smartems/config/ntp", response_model=NtpConfig, tags=["Smart-EMS"])
+async def get_ntp(device: str,
+                  _=Depends(ABACPermissionCheck(Device.READ))):
+    return await get_smart_ems_config_ntp(device)
+
+
 # Desired / applied device configuration: save only stores the configuration, activate writes it to SEMS.
 
 @smart_ems.get("/{device}/smartems/config/state", response_model=DeviceConfigStateResponse, tags=["Smart-EMS"],
@@ -157,6 +171,15 @@ async def save_desired_cellular(device: str, config: CellularInterface,
                                 template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
                                 _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
     return await device_config.save_section(device, "cellular", config, repo, template_repo)
+
+
+@smart_ems.put("/{device}/smartems/config/desired/ntp", response_model=SaveDesiredConfigResponse,
+               tags=["Smart-EMS"], response_model_exclude_none=False)
+async def save_desired_ntp(device: str, config: NtpConfig,
+                           repo: DeviceConfigStateRepository = Depends(get_repository(DeviceConfigStateRepository)),
+                           template_repo: DeviceTemplateRepository = Depends(get_repository(DeviceTemplateRepository)),
+                           _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
+    return await device_config.save_section(device, "ntp", config, repo, template_repo)
 
 
 @smart_ems.post("/{device}/smartems/config/activate", response_model=ActivateConfigResponse, tags=["Smart-EMS"],
