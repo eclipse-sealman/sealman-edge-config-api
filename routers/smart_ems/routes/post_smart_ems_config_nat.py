@@ -1,14 +1,14 @@
 import re
-from helper import DeviceInfo, TemplateVariables, is_ip_in_subnet
+from helper import DeviceInfo, TemplateVariables
 from smart_ems import SmartEMS, generate_resp_from_device_info
 from exceptions import SEMSError
+from ..config_validation import validate_nat_rule_count, validate_nat_rules
 from ..schemas import NatConfig
 
 
 async def post_smart_ems_config_nat(device: str, config: NatConfig):
     desired_nat_rules = config.get_nat_rules()
-    if len(desired_nat_rules) > 10:
-        raise SEMSError("maximum of 10 NAT rules allowed", status_code=400)
+    validate_nat_rule_count(desired_nat_rules)
 
     device_by_serial = await SmartEMS.get_device_by_serial(device)
     device_info = DeviceInfo(device_by_serial)
@@ -33,27 +33,11 @@ async def post_smart_ems_config_nat(device: str, config: NatConfig):
         ip_lan_3 = device_variables_dict.get("ip_lan_3", "")
         subnet_lan_3 = device_variables_dict.get("subnet_lan_3", "")
 
-        seen_ext_ips = set()
-        seen_int_ips = set()
-        # Iterate over the desired_nat_rules, validate the input, and add them to the device_variables_dict
+        validate_nat_rules(desired_nat_rules, ip_lan_3, subnet_lan_3)
+
         for i in range(len(desired_nat_rules)):
             ext_ip = desired_nat_rules[i].extIp
             int_ip = desired_nat_rules[i].intIp
-
-            if ip_lan_3 and subnet_lan_3:
-                if not is_ip_in_subnet(int_ip, ip_lan_3, subnet_lan_3):
-                    raise SEMSError(
-                        f"NAT ip address {int_ip} out of range for specified LAN address {ip_lan_3} and subnet {subnet_lan_3}", status_code=400)
-
-            if ext_ip == int_ip:
-                raise SEMSError(
-                    "ExtIp and IntIp cannot be the same", status_code=400)
-
-            if ext_ip in seen_ext_ips or int_ip in seen_int_ips:
-                raise SEMSError(
-                    "No repeat extIp or intIp between nat rules allowed", status_code=400)
-            seen_ext_ips.add(ext_ip)
-            seen_int_ips.add(int_ip)
 
             # Construct and assign nat rule
             machine_key = f"nat_machine_{i + 1}"
