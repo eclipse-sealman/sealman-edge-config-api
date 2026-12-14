@@ -68,6 +68,25 @@ class SqlAlchemyDeviceConfigStateRepository(DeviceConfigStateRepository):
         await self._session.commit()
         return await self._refresh(device_id)
 
+    async def upgrade_configs(self, device_id: str, desired: Optional[Dict[str, Any]],
+                              current: Optional[Dict[str, Any]],
+                              snapshot: Optional[Dict[str, Any]]) -> DeviceConfigState:
+        values = {
+            column.key: column.op("||")(type_coerce(patch, JSONB))
+            for column, patch in (
+                (DeviceConfigState.desired_config, desired),
+                (DeviceConfigState.current_config, current),
+                (DeviceConfigState.apply_snapshot, snapshot),
+            )
+            if patch
+        }
+        if values:
+            await self._session.execute(
+                update(DeviceConfigState).where(DeviceConfigState.device_id == device_id).values(**values)
+            )
+            await self._session.commit()
+        return await self._refresh(device_id)
+
     async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> Optional[DeviceConfigState]:
         result = await self._session.execute(
             update(DeviceConfigState)

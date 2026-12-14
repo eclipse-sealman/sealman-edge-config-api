@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import text
 
+from bootstrap.template_defaults import read_template_defaults
 from db.models.device import Device
 from db.models.device_template import DeviceTemplateVariable
 from db.repos.device_config_state import DeviceConfigStateRepository
@@ -17,17 +18,24 @@ from tests.integration.test_abac_authorization import _repo
 
 DEVICE = "24004333"
 BASE = f"/{DEVICE}/smartems/config"
+DEFAULT_FALLBACK = read_template_defaults()["fallback_servers"]
 
 SEMS_CONFIG = {
-    "lan": {"lan2": {"dhcp": True}, "lan3": {"dhcp": False, "ip": "192.168.10.1", "subnet": "24"}},
+    "lan": {
+        "lan1": {"dhcp": False, "ip": "192.168.2.1", "subnet": "24"},
+        "lan2": {"dhcp": True},
+        "lan3": {"dhcp": False, "ip": "192.168.10.1", "subnet": "24"},
+    },
     "nat": {"nat_enabled": False, "nat_rules": []},
     "port_forwarding": {"rules": []},
     "cellular": {"cellular": False, "interface": {
         "apn": "", "pin": "", "access_number": "", "auth_method": "",
         "username": "", "password": "", "state": "off",
     }},
+    "ntp": {"ntp_server": "", "fallback_servers": DEFAULT_FALLBACK},
 }
-RULE = {"name": "test", "interface": "lan3", "srcPort": 5900, "destAddr": "192.168.10.8", "destPort": 21}
+RULE = {"name": "test", "interface": "lan3", "protocol": "tcp", "srcPort": 5900, "destAddr": "192.168.10.8",
+        "destPort": 21}
 
 
 class FakeSems:
@@ -40,6 +48,7 @@ class FakeSems:
         self.checks = 0
         self.last_seen = datetime.now(timezone.utc) - timedelta(minutes=20)
         self.last_seen_fails = False
+        self.hardware_version = "EG500"
 
     def reader(self, name):
         async def read(device):
@@ -61,7 +70,7 @@ class FakeSems:
     async def device(self, device, require_template=True):
         if self.last_seen_fails:
             raise SEMSError("SEMS not reachable", status_code=502)
-        return {"seenAt": self.last_seen.isoformat()}
+        return {"seenAt": self.last_seen.isoformat(), "hardwareVersion": self.hardware_version}
 
     async def check(self, device, auth_context):
         self.checks += 1
@@ -86,6 +95,7 @@ def sems(monkeypatch):
     monkeypatch.setattr(SmartEMS, "get_firmware_update_status", fake.status)
     monkeypatch.setattr(SmartEMS, "get_device_by_serial", fake.device)
     service._last_seen_cache.clear()
+    service._lan_interfaces_cache.clear()
     monkeypatch.setattr(service, "post_device_cmd_smartems_check", fake.check)
     # no throttling between two checks of the same device
     monkeypatch.setattr(service, "RECONCILE_LEASE", timedelta(seconds=-1))
@@ -133,10 +143,13 @@ async def test_existing_state_rows_gain_cellular_defaults_without_overwriting_sa
 
     body = await state(client)
 
-    assert body["sections"]["lan"]["desired"] == legacy["lan"]
-    assert body["sections"]["lan"]["current"] == legacy["lan"]
+    assert body["sections"]["lan"]["desired"] == {**legacy["lan"], "lan1": SEMS_CONFIG["lan"]["lan1"]}
+    assert body["sections"]["lan"]["current"] == {**legacy["lan"], "lan1": SEMS_CONFIG["lan"]["lan1"]}
     assert body["sections"]["cellular"]["desired"] == SEMS_CONFIG["cellular"]
     assert body["sections"]["cellular"]["current"] == SEMS_CONFIG["cellular"]
+    assert body["sections"]["ntp"]["desired"] == SEMS_CONFIG["ntp"]
+    assert body["sections"]["ntp"]["current"] == SEMS_CONFIG["ntp"]
+    assert body["changed_sections"] == []
 
 
 async def test_unknown_device_is_not_found(client, sems):
@@ -495,3 +508,113 @@ async def test_background_processor_finishes_activations_nobody_is_watching(clie
     row = await repo.get(DEVICE)
     assert row.apply_status == "idle"
     assert row.current_config["port_forwarding"] == {"rules": [RULE]}
+
+
+async def test_state_names_the_lan_interfaces_of_the_device(client, device, sems):
+    assert (await state(client))["lan_interfaces"] == ["lan1", "lan2", "lan3"]
+
+
+async def test_eg800_has_lan1_and_lan2_only(client, device, sems, db_session):
+    sems.hardware_version = "EG800"
+    # stored while the device still rendered a lan3
+    await _repo(DeviceConfigStateRepository, db_session).create(DEVICE, copy.deepcopy(SEMS_CONFIG))
+    sems.config["lan"].pop("lan3")
+
+    body = await state(client)
+
+    assert body["lan_interfaces"] == ["lan1", "lan2"]
+    assert set(body["sections"]["lan"]["desired"]) == {"lan1", "lan2"}
+    assert set(body["sections"]["lan"]["current"]) == {"lan1", "lan2"}
+    assert body["changed_sections"] == []
+
+    rejected = await client.put(f"{BASE}/desired/lan", json={"lan3": {"dhcp": True}})
+    assert rejected.status_code == 400
+    assert "lan3 is not available" in rejected.text
+    nat = {"nat_enabled": True, "nat_rules": [{"name": "m1", "extIp": "192.168.178.5", "intIp": "192.168.10.50"}]}
+    assert (await client.put(f"{BASE}/desired/nat", json=nat)).status_code == 400
+    assert (await client.put(f"{BASE}/desired/port-forwarding", json={"rules": [RULE]})).status_code == 400
+    # lan1 <-> lan2 works
+    nat = {"nat_enabled": True, "nat_rules": [{
+        "name": "m1", "extIp": "192.168.178.5", "intIp": "192.168.2.50", "fromInterface": "lan2", "toInterface": "lan1",
+    }]}
+    assert (await client.put(f"{BASE}/desired/nat", json=nat)).status_code == 200
+
+
+async def test_state_stored_by_an_older_version_is_upgraded_and_not_taken_for_a_change(
+    client, device, sems, db_session
+):
+    legacy = copy.deepcopy(SEMS_CONFIG)
+    del legacy["lan"]["lan1"]
+    legacy["nat"] = {"nat_enabled": True, "nat_rules": [
+        {"name": "m1", "extIp": "192.168.178.5", "intIp": "192.168.10.50"}]}
+    legacy["port_forwarding"] = {"rules": [
+        {"name": "test", "interface": "lan3", "srcPort": 5900, "destAddr": "192.168.10.8", "destPort": 21}]}
+    repo = _repo(DeviceConfigStateRepository, db_session)
+    await repo.create(DEVICE, legacy)
+    # SEMS holds the same rules (read in the current format)
+    upgraded_nat = {"nat_enabled": True, "nat_rules": [{
+        "name": "m1", "extIp": "192.168.178.5", "intIp": "192.168.10.50",
+        "fromInterface": "lan2", "toInterface": "lan3", "mode": "both"}]}
+    sems.config["nat"] = copy.deepcopy(upgraded_nat)
+    sems.config["port_forwarding"] = {"rules": [RULE]}
+
+    body = await state(client)
+
+    assert body["changed_sections"] == []
+    assert body["sections"]["nat"]["desired"] == upgraded_nat
+    assert body["sections"]["port_forwarding"]["desired"] == {"rules": [RULE]}
+    assert body["sections"]["lan"]["desired"]["lan1"] == SEMS_CONFIG["lan"]["lan1"]
+    row = await repo.get(DEVICE)
+    assert row.desired_config["nat"] == upgraded_nat
+    assert row.current_config["nat"] == upgraded_nat
+
+
+async def test_nat_between_lan1_and_lan2_is_validated_against_the_lan1_address(client, device, sems):
+    rule = {"name": "m1", "extIp": "192.168.178.5", "intIp": "10.9.9.9", "fromInterface": "lan2", "toInterface": "lan1"}
+    assert (await client.put(f"{BASE}/desired/nat", json={"nat_enabled": True, "nat_rules": [rule]})).status_code == 400
+
+    rule["intIp"] = "192.168.2.50"
+    response = await client.put(f"{BASE}/desired/nat", json={"nat_enabled": True, "nat_rules": [rule]})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sections"]["nat"]["desired"]["nat_rules"][0]["toInterface"] == "lan1"
+
+
+async def test_lan1_can_be_configured(client, device, sems):
+    response = await client.put(f"{BASE}/desired/lan", json={"lan1": {"dhcp": False, "ip": "10.1.1.1", "subnet": "16"}})
+
+    assert response.status_code == 200, response.text
+    lan = response.json()["sections"]["lan"]
+    assert lan["desired"]["lan1"] == {"dhcp": False, "ip": "10.1.1.1", "subnet": "16"}
+    assert {c["path"] for c in lan["changes"]} == {"lan1.ip", "lan1.subnet"}
+
+    activated = await client.post(f"{BASE}/activate")
+    assert activated.status_code == 200, activated.text
+    assert sems.writes == [("lan", {"lan1": {"dhcp": False, "ip": "10.1.1.1", "subnet": "16"}})]
+
+
+async def test_ntp_is_saved_as_desired_and_written_on_activate(client, device, sems):
+    response = await client.put(f"{BASE}/desired/ntp", json={"ntp_server": "ntp.example.com", "fallback_servers": ""})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["changed_sections"] == ["ntp"]
+    ntp = body["sections"]["ntp"]
+    assert ntp["current"] == SEMS_CONFIG["ntp"]
+    # an empty fallback list is the default list
+    assert ntp["desired"] == {"ntp_server": "ntp.example.com", "fallback_servers": DEFAULT_FALLBACK}
+    assert [(c["change"], c["field"]) for c in ntp["changes"]] == [("modified", "ntp_server")]
+    assert sems.writes == []
+
+    activated = await client.post(f"{BASE}/activate")
+
+    assert activated.status_code == 200, activated.text
+    assert sems.writes == [("ntp", {"ntp_server": "ntp.example.com", "fallback_servers": DEFAULT_FALLBACK})]
+
+
+async def test_ntp_save_rejects_values_which_can_not_be_rendered(client, device, sems):
+    response = await client.put(f"{BASE}/desired/ntp", json={"ntp_server": 'bad"host'})
+
+    assert response.status_code == 400
+    assert (await state(client))["sections"]["ntp"]["desired"] == SEMS_CONFIG["ntp"]
+

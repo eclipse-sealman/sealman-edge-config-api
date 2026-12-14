@@ -32,7 +32,8 @@
   device_connection_string    string                      only for azure_provisioning == 'manual'
 
   ==================== PER DEVICE: Device Config -> LAN ====================
-  ip_lan_1 / subnet_lan_1 / gw_lan_1 / dns_lan_1    lan1; static, defaults: ip '192.168.2.1', subnet '24', gateway/dns null (not yet set by the platform)
+  dhcp_lan_1                  "true" -> lan1 uses DHCP (ip_lan_1 etc. are ignored); default: not set, lan1 is static
+  ip_lan_1 / subnet_lan_1 / gw_lan_1 / dns_lan_1    lan1; static unless dhcp_lan_1 is 'true', defaults: ip '192.168.2.1', subnet '24', gateway/dns null
   ip_lan_2 / subnet_lan_2 / gw_lan_2 / dns_lan_2    external LAN (lan2); DHCP if ip_lan_2 is not set
   ip_lan_3 / subnet_lan_3 / gw_lan_3 / dns_lan_3    internal LAN (lan3); DHCP if ip_lan_3 is not set
 
@@ -47,7 +48,7 @@
   The cellular block is only rendered when the variable `cellular` is defined; the platform does not set it.
 
   ==================== PER DEVICE: Device Config -> NAT ====================
-  nat_rules                   jsonObject (variableType jsonObject), any number of entries; not yet set by the platform
+  nat_rules                   jsonObject (variableType jsonObject), any number of entries
                               {"<rule name>": {"from": "lan1|lan2|lan3", "to": "lan1|lan2|lan3",
                                                "external_ip": "<ip>", "internal_ip": "<ip>", "mode": "both|dnat|snat"}}
     from         interface the external (virtual) IP lives on; it is added there as a /32 alias (not for mode snat)
@@ -59,7 +60,7 @@
     Rule name becomes part of the nftables rule key.
 
   ==================== PER DEVICE: Device Config -> Port forwarding ====================
-  port_forwards               jsonObject (variableType jsonObject), any number of entries; not yet set by the platform
+  port_forwards               jsonObject (variableType jsonObject), any number of entries
                               {"<rule name>": {"from": "lan1|lan2|lan3", "protocol": "tcp|udp|both",
                                                "src_port": 8080, "dest_addr": "<ip>", "dest_port": 80}}
     from         interface the traffic arrives on (iifname)
@@ -69,13 +70,14 @@
     dest_port    target port; default: src_port
     Entries without from/src_port/dest_addr, or with an invalid interface/protocol, are skipped.
     Forwarded traffic is still subject to the fw_forward_* rules (default: lan3 -> lan2 is dropped).
-    Replaces the former pfwd_name_n / pfwd_value_n (max. 10, tcp only).
+    Replaces the former pfwd_name_n / pfwd_value_n (max. 10, tcp only); see POST /platform/device-network-variables/migrate.
+
+  ==================== PER DEVICE: Device Config -> NTP ====================
+  ntp_server                  string                      default: ''
+  fallback_servers            string (space separated, max. 4) default: '0.de.pool.ntp.org 1.de.pool.ntp.org 2.de.pool.ntp.org 3.de.pool.ntp.org'
+  The platform removes a variable again when its value equals the default.
 
   ==================== Used by the template, not set by the platform ====================
-  -- Time / NTP --
-  ntp_server                  string                      default: ''
-  fallback_servers            string (space separated)    default: '0.de.pool.ntp.org 1.de.pool.ntp.org 2.de.pool.ntp.org 3.de.pool.ntp.org'
-
   -- Firewall (forward chain; any value enables the rule) --
   custom_fw_allow_http        defined -> allow tcp dport 443
   custom_fw_allow_ftp         defined -> allow tcp dport 21

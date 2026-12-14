@@ -2,7 +2,9 @@
 
 `sealman-sems-config.twig` is the device configuration template that SEMS renders for every SEMS device. Behaviour is controlled by template variables set on the device (or globally). [sealman-sems-variables.twig](sealman-sems-variables.twig) is the complete variable reference (renders nothing, is not uploaded).
 
-Variables of type *jsonObject* are passed as JSON objects. Entries with missing or invalid fields are skipped silently. Unless noted otherwise, the platform backend does not set the variables yet.
+Variables of type *jsonObject* are passed as JSON objects. Entries with missing or invalid fields are skipped silently. The platform backend sets the LAN, NAT, port forwarding, LTE and NTP variables (Device Config); the other per-device variables (firewall, VPN client, `device_authenticationPlain`, ...) have to be set directly in SEMS.
+
+Devices which still hold the former NAT / port forwarding variables (`nat_enabled`, `nat_machine_n*`, `pfwd_name_n`, `pfwd_value_n`) lose these rules when SEMS renders them with this template. `POST /platform/device-network-variables/migrate` converts them on all devices once; the Device Config pages read and rewrite them as well.
 
 ## Hardware: EG800
 
@@ -12,7 +14,7 @@ If the SEMS built-in `hardwareVersion` is `EG800`, only `lan1` and `lan2` exist.
 
 | Variable | Description | Default |
 |---|---|---|
-| `ip_lan_1`, `subnet_lan_1`, `gw_lan_1`, `dns_lan_1` | lan1, static | `192.168.2.1`, `24`, none, none |
+| `dhcp_lan_1`, `ip_lan_1`, `subnet_lan_1`, `gw_lan_1`, `dns_lan_1` | lan1 | static `192.168.2.1/24`, no gateway/DNS; DHCP only if `dhcp_lan_1` is `true` |
 | `ip_lan_2`, `subnet_lan_2`, `gw_lan_2`, `dns_lan_2` | lan2 | DHCP unless `ip_lan_2` is set |
 | `ip_lan_3`, `subnet_lan_3`, `gw_lan_3`, `dns_lan_3` | lan3 | DHCP unless `ip_lan_3` is set |
 | `cellular` | defined: render the `cellular1` block | not rendered |

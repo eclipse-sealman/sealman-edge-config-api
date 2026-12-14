@@ -1,6 +1,8 @@
 {
     {# EG800 has only lan1 and lan2; hardwareVersion is a SEMS built-in. #}
     {% set lan_ifaces = hardwareVersion|default('') == 'EG800' ? ['lan1', 'lan2'] : ['lan1', 'lan2', 'lan3'] %}
+    {# lan1 is static (default 192.168.2.1/24) unless dhcp_lan_1 is 'true'. #}
+    {% set lan1_dhcp = dhcp_lan_1|default('false') == 'true' %}
     {# nat_rules (jsonObject): {"<name>": {"from": "lan1|lan2|lan3", "to": "lan1|lan2|lan3", "external_ip": "...", "internal_ip": "...", "mode": "both|dnat|snat"}}. Entries missing a required field are skipped; mode defaults to both. #}
     {% set nat_list = [] %}
     {% for name, rule in nat_rules|default({}) %}
@@ -108,19 +110,19 @@
         },
         {% else %}{% endif %}
         "lan1": {
-            "dhcp": false,
+            "dhcp": {% if lan1_dhcp %}true{% else %}false{% endif %},
             "ip": [
-                "{{ ip_lan_1 | default('192.168.2.1') }}"
+                "{% if not lan1_dhcp %}{{ ip_lan_1 | default('192.168.2.1') }}{% endif %}"
             ],
             "subnet": [
-                "{{ subnet_lan_1 | default('24') }}"
+                "{% if not lan1_dhcp %}{{ subnet_lan_1 | default('24') }}{% endif %}"
             ],
-            "gateway": {% if gw_lan_1 is defined %}"{{ gw_lan_1 }}"{% else %}null{% endif %},
-            "dns": {% if dns_lan_1 is defined %}"{{ dns_lan_1 }}"{% else %}null{% endif %},
+            "gateway": {% if gw_lan_1 is defined and not lan1_dhcp %}"{{ gw_lan_1 }}"{% else %}null{% endif %},
+            "dns": {% if dns_lan_1 is defined and not lan1_dhcp %}"{{ dns_lan_1 }}"{% else %}null{% endif %}{% if not lan1_dhcp %},
             "current_ip": "{{ ip_lan_1 | default('192.168.2.1') }}",
             "current_subnet": "{{ subnet_lan_1 | default('24') }}",
             "current_gateway": {% if gw_lan_1 is defined %}"{{ gw_lan_1 }}"{% else %}null{% endif %},
-            "current_dns": {% if dns_lan_1 is defined %}"{{ dns_lan_1 }}"{% else %}null{% endif %}
+            "current_dns": {% if dns_lan_1 is defined %}"{{ dns_lan_1 }}"{% else %}null{% endif %}{% endif %}
         },
         {% if 'lan3' in lan_ifaces %}
         "lan3": {
