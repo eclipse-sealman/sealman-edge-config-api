@@ -94,6 +94,11 @@ BOOTSTRAP_SEMS_TEMPLATE_NAME = os.getenv(
     "BOOTSTRAP_SEMS_TEMPLATE_NAME", "sealman-template"
 )
 BOOTSTRAP_SEMS_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_DEVICE_TYPE", "Edge gateway")
+# SEMS device type of devices which run the VPN container client; new devices get it while sems_edgegatewayvcc is true.
+BOOTSTRAP_SEMS_VCC_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_VCC_DEVICE_TYPE", "Edge gateway with VPN Container Client")
+EDGE_GATEWAY_VCC_VARIABLE = "sems_edgegatewayvcc"
+# Variables which follow the SEMS device type of a device: set when it is created, never pushed to existing devices.
+DEVICE_TYPE_BOUND_VARIABLES = frozenset({EDGE_GATEWAY_VCC_VARIABLE})
 # SEMS device variable read by the bootstrap twig; "false" drops the azure block from the rendered config.
 AZURE_IOT_EDGE_ENABLED_VARIABLE = "azure_iot_edge_enabled"
 # SEMS device variables holding JSON objects; sent with SEMS variable type jsonObject so the twig receives them as arrays.

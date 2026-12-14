@@ -355,7 +355,7 @@
         "dockerdns": [],
         "params": {},        
         {# static_compose_files and container_registry_auths are jsonObject variables; SEMS has already JSON-escaped their string values #}
-        {% set vpncc_on = vpncc_enabled|default('false') == 'true' %}
+        {% set vpncc_on = vpncc_enabled|default(sems_edgegatewayvcc|default('false')) == 'true' %}
         "compose_files": {
             {% if vpncc_on %}
             "vpncontainerclient": "version: \"2.1\"\n\nservices:\n  vpncontainerclient:\n    image: \"{{ vpncc_image | default('welotec/vpncc:latest') }}\"\n    container_name: vpncontainerclient\n    network_mode: host\n    restart: unless-stopped\n    environment:\n      INITIAL_NAME: \"{{ serialNumber }}\"\n      VSS_ADDRESS: \"{{ vpncc_vss_address | default(sems_device_url | default('sems.localhost')) }}\"\n      VSS_API_USER: \"{{ vpncc_api_user | default('vpn-container-client') }}\"\n      VSS_API_KEY: \"{{ vpncc_api_key | default('1234') }}\"\n      VSS_LOG_LEVEL: info\n      VSS_SEND_LOG_LEVEL: info\n      VSS_CONTACT_INTERVAL: 300\n      VSS_SEND_LOGS_INTERVAL: 300\n      DISABLE_IPTABLES_PURGE: \"false\"\n      IPTABLES_MASQ_TYPE: \"disabled\"\n    cap_add:\n      - NET_ADMIN\n    volumes:\n      - /proc/sys/net/ipv4/ip_forward:/ip_forward\n      - \"filestorage:/filestorage\"\n    devices:\n      - /dev/net/tun:/dev/net/tun\nvolumes:\n  filestorage:\n    name: vpncontainerclient-volume-filestorage"
