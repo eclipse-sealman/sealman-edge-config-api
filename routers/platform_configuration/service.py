@@ -12,6 +12,8 @@ from constants import (
     MAX_CONTAINER_REGISTRIES,
     CONFIG_TEST_DEVICE_SERIAL,
     CONFIG_TEST_DEVICE_NAME,
+    EDGE_GATEWAY_VCC_VARIABLE,
+    DEVICE_TYPE_BOUND_VARIABLES,
 )
 from exceptions import APIError
 from smart_ems import SmartEMS, generate_resp_from_device_info, has_platform_template
@@ -137,6 +139,8 @@ async def test_device_config(
     """Render the bootstrap config on the permanent SEMS test device using the given platform variables."""
     variables = {k: str(v) for k, v in template_variables.items() if v}
     variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_iot_edge_enabled else "false"
+    # The permanent test device is a plain edge gateway.
+    variables[EDGE_GATEWAY_VCC_VARIABLE] = "false"
     if azure_iot_edge_enabled and azure_dps_enabled:
         variables["azure_provisioning"] = "dps"
     else:
@@ -145,7 +149,7 @@ async def test_device_config(
 
     async with _config_test_lock:
         try:
-            template = await SmartEMS.get_template_by_template_name(BOOTSTRAP_SEMS_TEMPLATE_NAME)
+            template, _ = await SmartEMS.get_platform_template(vcc=False)
             device_id = await _ensure_config_test_device(template, variables)
             await SmartEMS.device_config_download(device_id)
             return {"valid": True, "message": "The device configuration could be generated successfully."}
@@ -155,10 +159,16 @@ async def test_device_config(
 
 async def apply_platform_variables(template_variables: Dict[str, str], azure_iot_edge_enabled: bool) -> Dict[str, int]:
     """Write every global platform variable to all devices using the platform template."""
-    variables = {name: str(value) for name, value in template_variables.items() if value}
+    variables = {
+        name: str(value) for name, value in template_variables.items()
+        if value and name not in DEVICE_TYPE_BOUND_VARIABLES
+    }
     variables[AZURE_IOT_EDGE_ENABLED_VARIABLE] = "true" if azure_iot_edge_enabled else "false"
     # SEMS rejects blank values; blank globals are removed so the twig default applies.
-    blank = [name for name, value in template_variables.items() if not value]
+    blank = [
+        name for name, value in template_variables.items()
+        if not value and name not in DEVICE_TYPE_BOUND_VARIABLES
+    ]
     devices = await SmartEMS.apply_variables_to_platform_devices(variables, delete=blank)
     return {"devices": devices, "variables": len(variables) + len(blank)}
 

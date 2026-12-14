@@ -13,7 +13,8 @@ Bootstrap flow
      this is the normal case on every restart after the first run.
   2. Service-account login: authenticate for all subsequent setup work.
   3. Disable fixture admin (via the service account session, only when step 1 ran).
-  4. Config + Template: find-or-create the template. If the production template
+  4. Config + Template: for the Edge gateway and the Edge gateway with VPN Container
+     Client device type, find-or-create the template. If the production template
      version does not use the current Twig content, create a new config
      (name suffixed with a content hash) and promote it as new production version.
      SEMS denies editing a config used in production, hence the new version.
@@ -35,8 +36,10 @@ from constants import (
     BOOTSTRAP_SEMS_CONFIG_NAME,
     BOOTSTRAP_SEMS_TEMPLATE_NAME,
     BOOTSTRAP_SEMS_DEVICE_TYPE,
+    BOOTSTRAP_SEMS_VCC_DEVICE_TYPE,
     BOOTSTRAP_SEMS_HEALTH_TIMEOUT,
 )
+from helper import templates_of_device_type
 
 import asyncio
 
@@ -243,8 +246,28 @@ async def _ensure_config(token: str, device_type_id: int, content: str, name: st
     return config_id
 
 
+async def _find_template(token: str, device_type_id: int) -> dict | None:
+    """Template names are only unique per device type, so the lookup has to filter on it."""
+    url = f"{SEMS_URL}/web/api/template/list"
+    resp = {}
+    await post_async(
+        url, resp,
+        _json={
+            "page": 1,
+            "rowsPerPage": 100,
+            "filters": {
+                "name": {"filterBy": "name", "filterType": "equal", "filterValue": BOOTSTRAP_SEMS_TEMPLATE_NAME}
+            },
+        },
+        headers=_auth_header(token),
+    )
+    resp[url].raise_for_status()
+    matches = templates_of_device_type(resp[url].json().get("results", []), device_type_id)
+    return matches[0] if matches else None
+
+
 async def _ensure_template(token: str, device_type_id: int) -> dict:
-    existing = await _find_one("/web/api/template/list", "name", BOOTSTRAP_SEMS_TEMPLATE_NAME, token)
+    existing = await _find_template(token, device_type_id)
     if existing:
         _log.info("Template '%s' already exists (id=%s) — skipping creation", BOOTSTRAP_SEMS_TEMPLATE_NAME, existing["id"])
         return existing
@@ -308,17 +331,21 @@ async def _push_to_production(token: str, template_id: int, config_id: int, vers
     _log.info("Template version %d promoted to production", tv_id)
 
 
-async def _config_template_setup(token: str) -> None:
-    _log.info("Looking up device type '%s'…", BOOTSTRAP_SEMS_DEVICE_TYPE)
-    dt = await _find_one("/web/api/devicetype/list", "name", BOOTSTRAP_SEMS_DEVICE_TYPE, token)
+async def _config_template_setup(token: str, device_type_name: str, config_suffix: str = "", required: bool = True) -> None:
+    """Roll out the platform template for one device type; every type gets the same Twig content."""
+    _log.info("Looking up device type '%s'…", device_type_name)
+    dt = await _find_one("/web/api/devicetype/list", "name", device_type_name, token)
     if dt is None:
-        raise RuntimeError(
-            f"Device type '{BOOTSTRAP_SEMS_DEVICE_TYPE}' not found in SEMS "
-            "(BOOTSTRAP_SEMS_DEVICE_TYPE) — cannot create the sealman config/template "
-            f"without it. The '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' template was NOT initialized."
+        message = (
+            f"Device type '{device_type_name}' not found in SEMS — cannot create the sealman config/template "
+            f"for it. The '{BOOTSTRAP_SEMS_TEMPLATE_NAME}' template was NOT initialized for this device type."
         )
+        if required:
+            raise RuntimeError(message)
+        _log.warning(message)
+        return
     device_type_id: int = dt["id"]
-    _log.info("Device type '%s' found (id=%d)", BOOTSTRAP_SEMS_DEVICE_TYPE, device_type_id)
+    _log.info("Device type '%s' found (id=%d)", device_type_name, device_type_id)
 
     content = _load_config_content()
     template = await _ensure_template(token, device_type_id)
@@ -330,7 +357,7 @@ async def _config_template_setup(token: str) -> None:
     content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:8]
     _log.info("Config content changed (hash %s) — rolling out new production template version", content_hash)
     config_id = await _ensure_config(
-        token, device_type_id, content, f"{BOOTSTRAP_SEMS_CONFIG_NAME}-{content_hash}"
+        token, device_type_id, content, f"{BOOTSTRAP_SEMS_CONFIG_NAME}{config_suffix}-{content_hash}"
     )
     version_name = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{content_hash}"
     await _push_to_production(token, template["id"], config_id, version_name)
@@ -390,7 +417,8 @@ async def bootstrap_sems() -> None:
         if fixture_ran:
             await _disable_fixture_admin(token)
 
-        await _config_template_setup(token)
+        await _config_template_setup(token, BOOTSTRAP_SEMS_DEVICE_TYPE)
+        await _config_template_setup(token, BOOTSTRAP_SEMS_VCC_DEVICE_TYPE, "-vcc", required=False)
         await _verify_template_exists(token)
     except Exception as ex:
         _log.error("Bootstrap encountered an unexpected error — continuing startup: %s", ex, exc_info=True)

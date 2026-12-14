@@ -559,6 +559,10 @@
         "dockerdns": [],
         "params": {},        
         {# static_compose_files and container_registry_auths are jsonObject variables; SEMS has already JSON-escaped their string values #}
+<<<<<<< Updated upstream
+=======
+        {% set vpncc_on = vpncc_enabled|default(sems_edgegatewayvcc|default('false')) == 'true' %}
+>>>>>>> Stashed changes
         "compose_files": {
             {% for stack, content in static_compose_files|default({}) %}
             {% if not loop.first %},{% endif %}
