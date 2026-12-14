@@ -15,6 +15,7 @@ from .schemas import (
     SetTemplateVariableRequest,
     TestDeviceConfigResponse,
     ApplyTemplateVariablesResponse,
+    NetworkVariablesMigrationResponse,
     SemsComplianceResponse,
     IoTHubInfo,
     DeviceCreationReadiness,
@@ -30,6 +31,7 @@ from .service import (
     validate_template_variable,
 )
 from .readiness import missing_required_variables, tpm_available
+from .network_variables_migration import migrate_network_variables
 from .base_deployment import get_base_deployment, save_base_deployment, rerender_stored_base_deployment
 from bootstrap.base_deployment_manifest import MANIFEST_VARIABLES
 from db.repos.base_deployment import BaseDeploymentRepository
@@ -120,6 +122,14 @@ async def apply_template_variables(
 ):
     functions = await functions_repo.get_functions()
     return await apply_platform_variables(await repo.get_template_variables(), functions.azure_iot_edge_enabled)
+
+
+# One-time: devices which still hold the former NAT / port forwarding variables.
+@platform_config.post("/device-network-variables/migrate", response_model=NetworkVariablesMigrationResponse)
+async def migrate_device_network_variables(
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
+):
+    return await migrate_network_variables()
 
 
 @platform_config.get("/sems-compliance", response_model=SemsComplianceResponse)

@@ -24,6 +24,13 @@ class DeviceConfigStateRepository(ABC):
         """Initialize a section absent from either stored config without overwriting existing user settings."""
 
     @abstractmethod
+    async def upgrade_configs(self, device_id: str, desired: Optional[Dict[str, Any]],
+                              current: Optional[Dict[str, Any]],
+                              snapshot: Optional[Dict[str, Any]]) -> DeviceConfigState:
+        """Replace sections of the stored configs by their upgraded form (stored by an older version of the
+        sections, or for interfaces the device doesn't have). Sections which are not given stay as they are."""
+
+    @abstractmethod
     async def save_desired(self, device_id: str, sections: Dict[str, Any]) -> Optional[DeviceConfigState]:
         """Replace saved desired sections without changing an active snapshot."""
 

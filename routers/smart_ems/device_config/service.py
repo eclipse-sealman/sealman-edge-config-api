@@ -8,7 +8,7 @@ Reconcile: once the device reports the result the SEMS config is read back as th
 import copy
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from bootstrap.template_defaults import read_template_defaults
 from db.models.device_config_state import ConfigApplyStatus, DeviceConfigState
@@ -16,6 +16,7 @@ from db.repos.device_config_state import DeviceConfigStateRepository
 from db.repos.device_template import DeviceTemplateRepository
 from exceptions import DeviceConfigError
 from routers.cmd_proxy.routes.post_device_cmd_smartems_check import post_device_cmd_smartems_check
+from routers.smart_ems.interfaces import ALL_LAN_INTERFACES, lan_interfaces_for_hardware
 from smart_ems import SmartEMS
 
 from .diff import compute_changes
@@ -42,6 +43,9 @@ DEFAULT_POLL_INTERVAL_SECONDS = 600
 # the UI polls the state every few seconds, SEMS is asked for the last contact of a device at most this often
 LAST_SEEN_CACHE_TTL = timedelta(seconds=30)
 _last_seen_cache: Dict[str, Tuple[datetime, Optional[datetime]]] = {}
+# the hardware version of a device doesn't change
+LAN_INTERFACES_CACHE_TTL = timedelta(minutes=10)
+_lan_interfaces_cache: Dict[str, Tuple[datetime, Tuple[str, ...]]] = {}
 
 
 def _now() -> datetime:
@@ -75,7 +79,8 @@ async def poll_interval_seconds(template_repo: DeviceTemplateRepository) -> int:
 
 
 def build_state(device: str, row: DeviceConfigState, interval: int,
-                last_seen_at: Optional[datetime] = None) -> DeviceConfigStateResponse:
+                last_seen_at: Optional[datetime] = None,
+                lan_interfaces: Sequence[str] = ALL_LAN_INTERFACES) -> DeviceConfigStateResponse:
     desired = row.desired_config or {}
     current = row.current_config or {}
     sections: Dict[str, SectionState] = {}
@@ -118,6 +123,7 @@ def build_state(device: str, row: DeviceConfigState, interval: int,
         has_unapplied_changes=bool(changed_sections),
         changed_sections=changed_sections,
         sections=sections,
+        lan_interfaces=list(lan_interfaces),
         apply=ApplyInfo(
             status=status,
             phase=phase,
@@ -152,7 +158,24 @@ async def _device_last_seen(device: str) -> Optional[datetime]:
 async def _state(device: str, row: DeviceConfigState,
                  template_repo: DeviceTemplateRepository) -> DeviceConfigStateResponse:
     """The state of the device, including the fixed countdown captured when activation was written."""
-    return build_state(device, row, await poll_interval_seconds(template_repo), row.apply_last_seen_at)
+    return build_state(device, row, await poll_interval_seconds(template_repo), row.apply_last_seen_at,
+                       await lan_interfaces_of(device))
+
+
+async def lan_interfaces_of(device: str) -> Tuple[str, ...]:
+    """The LAN interfaces the device has (an EG800 has no lan3). All of them if SEMS can't tell."""
+    cached = _lan_interfaces_cache.get(device)
+    now = _now()
+    if cached is not None and now - cached[0] < LAN_INTERFACES_CACHE_TTL:
+        return cached[1]
+    try:
+        device_info = await SmartEMS.get_device_by_serial(device, require_template=False)
+    except Exception as ex:
+        logger.warning(f"Could not read the hardware version of device {device} from SEMS: {ex}")
+        return ALL_LAN_INTERFACES
+    interfaces = lan_interfaces_for_hardware((device_info or {}).get("hardwareVersion"))
+    _lan_interfaces_cache[device] = (now, interfaces)
+    return interfaces
 
 
 async def read_all_sections(device: str) -> Dict[str, Any]:
@@ -166,16 +189,40 @@ async def ensure_state(device: str, repo: DeviceConfigStateRepository) -> Device
         for name, section in SECTIONS.items():
             if name not in (row.desired_config or {}) or name not in (row.current_config or {}):
                 row = await repo.fill_missing_section(device, name, await section.read(device))
-        return row
+        return await _upgrade_stored_configs(device, row, repo)
     if not await repo.device_exists(device):
         raise DeviceConfigError(f"device {device} not found", 404)
     return await repo.create(device, await read_all_sections(device))
 
 
-def _validate_all(config: Dict[str, Any]) -> None:
+async def _upgrade_stored_configs(device: str, row: DeviceConfigState,
+                                  repo: DeviceConfigStateRepository) -> DeviceConfigState:
+    """Bring what an older version stored (and what belongs to interfaces the device doesn't have) into the
+    current format, so it isn't taken for a change of the device."""
+    interfaces = await lan_interfaces_of(device)
+    patches: Dict[str, Dict[str, Any]] = {}
+    for column in ("desired_config", "current_config", "apply_snapshot"):
+        config = getattr(row, column)
+        if not config:
+            continue
+        patch = {}
+        for name, section in SECTIONS.items():
+            if name in config:
+                upgraded = section.upgrade(config[name], interfaces)
+                if upgraded != config[name]:
+                    patch[name] = upgraded
+        if patch:
+            patches[column] = patch
+    if not patches:
+        return row
+    return await repo.upgrade_configs(device, patches.get("desired_config"), patches.get("current_config"),
+                                      patches.get("apply_snapshot"))
+
+
+def _validate_all(config: Dict[str, Any], lan_interfaces: Sequence[str] = ALL_LAN_INTERFACES) -> None:
     for name, section in SECTIONS.items():
         if name in config:
-            section.validate(config[name], config)
+            section.validate(config[name], config, lan_interfaces)
 
 
 def _attempt(row: DeviceConfigState, status: str, phase: Optional[str] = None, error: Optional[str] = None,
@@ -219,7 +266,7 @@ async def save_section(device: str, name: str, payload: Any, repo: DeviceConfigS
     desired = copy.deepcopy(row.desired_config or {})
     config = section.merge(desired.get(name) or {}, section.normalize(payload))
     desired[name] = config
-    section.validate(config, desired)
+    section.validate(config, desired, await lan_interfaces_of(device))
 
     row = await repo.save_desired(device, {name: config})
     if row is None:
@@ -265,7 +312,7 @@ async def _replace_waiting_activation(device: str, repo: DeviceConfigStateReposi
             await repo.release_waiting_replace(device)
             return False
 
-        _validate_all(desired)
+        _validate_all(desired, await lan_interfaces_of(device))
         for name in changed:
             section = SECTIONS[name]
             delta = section.delta(desired.get(name) or {}, snapshot.get(name) or {})
@@ -314,7 +361,7 @@ async def activate(device: str, repo: DeviceConfigStateRepository, template_repo
     changed = _changed_sections(row.current_config, row.desired_config)
     if not changed:
         raise DeviceConfigError("there are no unapplied changes to activate", 409)
-    _validate_all(row.desired_config)
+    _validate_all(row.desired_config, await lan_interfaces_of(device))
 
     now = _now()
     snapshot = copy.deepcopy(row.desired_config)
