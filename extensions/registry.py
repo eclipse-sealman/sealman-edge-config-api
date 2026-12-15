@@ -24,10 +24,12 @@ from jsonschema.exceptions import SchemaError
 
 from db.repos.extension import ExtensionActionConflictError, ExtensionRepository
 from authorization.abac_permission_check import evaluate_permission
+from authorization.grants import grantable_core_permission_names
 from db.repos.role import RoleRepository
 from exceptions import APIError
 
 from . import body_validation, health, signature
+from .core_access import CORE_PREFIX
 from .schemas import (
     ExtensionDetail,
     ExtensionHealthCheckResult,
@@ -147,6 +149,15 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
     if duplicate_actions:
         raise APIError(f"Duplicate action names in manifest: {sorted(duplicate_actions)}", 422)
 
+    if registration.core_permissions:
+        grantable = grantable_core_permission_names()
+        for permission in registration.core_permissions:
+            if permission not in grantable:
+                raise APIError(
+                    f"core_permissions: '{permission}' cannot be granted to an extension "
+                    "(the setting EXTENSIONS_GRANTABLE_PERMISSIONS does not permit it)", 422,
+                )
+
     _validate_ui(registration)
 
     for route in registration.routes:
@@ -181,6 +192,13 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
         if route.visibility == "public" and upstream.type == "iotedge" and not route.scoped:
             raise APIError(
                 f"Public iotedge route '{route.path}' must be scoped so ABAC checks the target device", 422
+            )
+
+        if route.visibility == "internal" and (
+            route.path == CORE_PREFIX or route.path.startswith(f"{CORE_PREFIX}/")
+        ):
+            raise APIError(
+                f"Internal route '{route.path}' is under '{CORE_PREFIX}', which core uses on the internal app", 422
             )
 
         if route.visibility == "device":
@@ -512,6 +530,7 @@ async def _build_detail(extension_repo: ExtensionRepository, name: str) -> Exten
         actions=actions,
         routes=routes,
         ui=ext.get("ui"),
+        core_permissions=ext.get("core_permissions") or [],
         enabled=ext["enabled"],
         internal_key_created_at=ext.get("internal_key_created_at"),
         internal_key_rotated_at=ext.get("internal_key_rotated_at"),
@@ -543,6 +562,7 @@ async def register_extension(
             await extension_repo.create_extension(registration.name, registration.description, registration.schema_version)
             internal_key = generate_key()
             await extension_repo.set_internal_key_hash(registration.name, hash_key(internal_key))
+            await extension_repo.set_core_permissions(registration.name, registration.core_permissions)
             await extension_repo.set_ui(registration.name, _ui_to_row(registration))
             await _enroll_actions(extension_repo, registration)
             await extension_repo.replace_upstreams_and_routes(registration.name, upstreams, routes)
@@ -592,6 +612,11 @@ async def replace_extension(
             if existing["enabled"]:
                 await _check_replace_conflicts(extension_repo, name, registration.ui)
             await extension_repo.set_description(name, registration.description)
+            # Unlike the rest of the manifest, an absent `core_permissions` keeps the stored list:
+            # a client that does not know the field must not silently cut the extension off from
+            # core. An explicit list, `[]` included, replaces it.
+            if "core_permissions" in registration.model_fields_set:
+                await extension_repo.set_core_permissions(name, registration.core_permissions)
             await extension_repo.set_ui(name, _ui_to_row(registration))
             await extension_repo.set_schema_version(name, registration.schema_version)
             # A route's required_action FK depends on the action row already existing.

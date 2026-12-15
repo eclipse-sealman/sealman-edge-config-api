@@ -35,6 +35,7 @@ class ExtensionMapper:
             "internal_key_created_at": ext.internal_key_created_at,
             "internal_key_rotated_at": ext.internal_key_rotated_at,
             "ui": ext.ui,
+            "core_permissions": list(ext.core_permissions or []),
             "created_at": ext.created_at,
             "updated_at": ext.updated_at,
         }
@@ -195,6 +196,19 @@ class SqlAlchemyExtensionRepository(ExtensionRepository):
             ext.internal_key_rotated_at = now
         ext.internal_key_hash = key_hash
         await commit_session(self._session)
+
+    async def set_core_permissions(self, name: str, permissions: List[str]) -> None:
+        await self._session.execute(
+            update(Extension).where(Extension.name == name).values(core_permissions=list(permissions))
+        )
+        await commit_session(self._session)
+
+    async def find_enabled_extension_by_key_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
+        result = await self._session.execute(
+            select(Extension).where(Extension.internal_key_hash == key_hash, Extension.enabled.is_(True))
+        )
+        ext = result.scalar_one_or_none()
+        return ExtensionMapper.extension_to_dict(ext) if ext else None
 
     async def delete_extension(self, name: str) -> bool:
         result = await self._session.execute(delete(Extension).where(Extension.name == name))

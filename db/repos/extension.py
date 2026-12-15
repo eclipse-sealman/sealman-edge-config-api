@@ -78,6 +78,15 @@ class ExtensionRepository(ABC):
         pass
 
     @abstractmethod
+    async def set_core_permissions(self, name: str, permissions: List[str]) -> None:
+        pass
+
+    @abstractmethod
+    async def find_enabled_extension_by_key_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
+        """The row of the enabled extension whose internal key has this hash, or None."""
+        pass
+
+    @abstractmethod
     async def delete_extension(self, name: str) -> bool:
         pass
 
