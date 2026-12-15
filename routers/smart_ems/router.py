@@ -10,6 +10,7 @@ from routers.base_api_router import BaseAPIRouter
 from .routes.get_smart_ems_device_info import get_smart_ems_device_info as _get_smart_ems_device_info
 from .routes.get_smart_ems_firmware_status import get_smart_ems_firmware_status as _get_smart_ems_firmware_status
 from .routes.post_smart_ems_update_lan import post_smart_ems_update_lan as _post_smart_ems_update_lan
+from .routes.post_smart_ems_add_vpn_endpoint import post_smart_ems_add_vpn_endpoint as _post_smart_ems_add_vpn_endpoint
 from .routes.get_smart_ems_lan import get_smart_ems_lan as _get_smart_ems_lan
 from .routes.post_smart_ems_config_cellular import post_smart_ems_config_cellular as _post_smart_ems_config_cellular
 from .routes.get_smart_ems_config_cellular import get_smart_ems_config_cellular as _get_smart_ems_config_cellular
@@ -26,7 +27,7 @@ from .schemas import (DeviceSecretInformation, DeviceSecretValue, SemsInfo2, Sem
                       GeneratedDeviceConfig, NatConfig, DefaultSmartEMSTemplate, ApplyDefaultTemplateResult)
 from .routes.post_smart_ems_config_portforwarding import post_smart_ems_config_portforwarding
 from .routes.get_smart_ems_config_portforwarding import get_smart_ems_config_portforwarding
-from .schemas import PortForwardingConfig
+from .schemas import PortForwardingConfig, AddVpnEndpointRequest, AddVpnEndpointResult
 
 smart_ems = BaseAPIRouter()
 
@@ -48,6 +49,10 @@ async def post_smart_ems_update_lan(device: str, lan_interface_conf: SemsUpdateL
                                     _=Depends(ABACPermissionCheck(Device.NETWORK_WRITE))):
     return await _post_smart_ems_update_lan(device, lan_interface_conf)
 
+@smart_ems.post("/{device}/smartems/vpn/endpoints", response_model=AddVpnEndpointResult, tags=["Smart-EMS"])
+async def post_smart_ems_add_vpn_endpoint(device: str, request: AddVpnEndpointRequest,
+                                          _=Depends(ABACPermissionCheck(Device.VPN_CONNECT))):
+    return await _post_smart_ems_add_vpn_endpoint(device, request)
 
 @smart_ems.get("/{device}/smartems/config/lan", response_model=SemsGetLan, tags=["Smart-EMS"])
 async def get_smart_ems_config_lan(device: str,

@@ -45,6 +45,7 @@ class Device:
     LINE_WRITE = "device.line.write"
     ENDPOINT_READ = "device.endpoint.read"
     ENDPOINT_WRITE = "device.endpoint.write"
+    VPN_CONNECT = "device.vpn.connect"
 
     ReadPermissions = [
         READ,
@@ -66,6 +67,7 @@ class Device:
         PASSWORD_WRITE,
         SMARTEMS_TEMPLATE_APPLY,
         ENDPOINT_WRITE,
+        VPN_CONNECT,
     ]
 
     _is_global = False
@@ -86,6 +88,7 @@ class Device:
         LINE_WRITE: "Update device line settings",
         ENDPOINT_READ: "Read device endpoints, services and their types",
         ENDPOINT_WRITE: "Create, update or delete device endpoints, services and their types",
+        VPN_CONNECT: "Connect the device and its endpoints to SEMS VPN",
     }
 
 
