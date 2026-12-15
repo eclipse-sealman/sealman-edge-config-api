@@ -5,6 +5,9 @@ from dataclasses import dataclass
 @dataclass
 class PlatformFunctionSettings:
     network_scan_enabled: bool = True
+    azure_iot_edge_enabled: bool = True
+    # Whether new devices may be provisioned via DPS (TPM); otherwise only SAS. Only relevant with IoT Edge enabled.
+    azure_dps_enabled: bool = True
 
 
 class PlatformFunctionsRepository(ABC):

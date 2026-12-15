@@ -17,7 +17,8 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from jsonschema.exceptions import SchemaError
 
@@ -48,27 +49,68 @@ _REMOTE_NAME_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 _OUTLET_NAME_RE = re.compile(r"^[a-z][a-z0-9.:-]*$")
 _UI_MODULE_RE = re.compile(r"^\./[A-Za-z0-9_./-]+$")
 _UI_PATH_RE = re.compile(r"^[a-z0-9-]+$")
+# An extension that ships a UI is addressed as one URL path segment under /ext-ui/.
+# Names starting with "_" are reserved for control endpoints such as /ext-ui/_session.
+_UI_EXTENSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
+_UI_ENTRY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_~@+-][A-Za-z0-9._~@+-]*$")
+UI_ASSET_PREFIX = "/ext-ui/"
+
+
+def _ui_upstream_issues(extension_name: str, ui_upstreams: List[dict]) -> List[str]:
+    """Why an extension's `ui` upstream cannot be served through the asset proxy; empty when it can.
+
+    `ui_upstreams` are the extension's upstreams of type `ui` as plain dicts. Shared by registration
+    validation and the read-time check of rows stored before this contract existed."""
+    if not ui_upstreams:
+        return []
+    issues = []
+    if not _UI_EXTENSION_NAME_RE.fullmatch(extension_name):
+        issues.append(
+            f"extension name '{extension_name}' cannot be used as a /ext-ui/ path segment "
+            "(letters, digits, '-' and '_', starting with a letter or digit)"
+        )
+    if len(ui_upstreams) > 1:
+        issues.append("an extension can have only one upstream of type 'ui'")
+    prefix = f"{UI_ASSET_PREFIX}{extension_name}/"
+    for upstream in ui_upstreams:
+        key = upstream.get("key", "ui")
+        entry = upstream.get("entry") or ""
+        if urlsplit(upstream.get("base_url") or "").path not in ("", "/"):
+            issues.append(
+                f"upstream '{key}': base_url must not contain a path; assets are requested at {prefix}..."
+            )
+        if (
+            not entry.startswith("/")
+            or "\\" in entry
+            or "?" in entry
+            or "#" in entry
+            or any(ch.isspace() for ch in entry)
+            or not entry.endswith(".js")
+        ):
+            issues.append(f"upstream '{key}': entry must be an absolute path ending in .js")
+        elif not entry.startswith(prefix):
+            issues.append(f"upstream '{key}': entry must start with {prefix}")
+        elif not all(_UI_ENTRY_SEGMENT_RE.fullmatch(part) and part not in (".", "..") for part in entry[len(prefix):].split("/")):
+            issues.append(f"upstream '{key}': entry contains an unsupported path segment")
+        if not _REMOTE_NAME_RE.fullmatch(upstream.get("remote_name") or ""):
+            issues.append(f"upstream '{key}': remote_name must be a JavaScript identifier")
+    return issues
 
 
 def _validate_ui(registration: ExtensionRegistration) -> None:
-    """Format rules for the `ui` section. Core does not know which targets/placements
+    """Format rules for the `ui` upstream and section. Core does not know which targets/placements
     exist (the app owns its outlets), so only their format is checked."""
+    ui_upstreams = [
+        {"key": key, **spec.model_dump()} for key, spec in registration.upstreams.items() if spec.type == "ui"
+    ]
     ui = registration.ui
+    if ui is not None and not ui_upstreams:
+        raise APIError("ui needs an upstream of type 'ui' that serves the bundle", 422)
+    issues = _ui_upstream_issues(registration.name, ui_upstreams)
+    if issues:
+        raise APIError("; ".join(issues), 422)
     if ui is None:
         return
-    entry = ui.entry
-    if (
-        not entry.startswith("/")
-        or entry.startswith("//")
-        or "\\" in entry
-        or "?" in entry
-        or "#" in entry
-        or any(ch.isspace() for ch in entry)
-        or not entry.endswith(".js")
-    ):
-        raise APIError("ui.entry must be a same-origin absolute path ending in .js", 422)
-    if not _REMOTE_NAME_RE.fullmatch(ui.remote_name):
-        raise APIError("ui.remoteName must be a JavaScript identifier", 422)
     seen_paths = set()
     for contribution in ui.contributions:
         if not _OUTLET_NAME_RE.fullmatch(contribution.target) or not _OUTLET_NAME_RE.fullmatch(contribution.placement):
@@ -111,6 +153,8 @@ def _validate_manifest_cross_references(registration: ExtensionRegistration) -> 
         upstream = registration.upstreams.get(route.upstream)
         if upstream is None:
             raise APIError(f"Route '{route.path}' references unknown upstream '{route.upstream}'", 422)
+        if upstream.type == "ui":
+            raise APIError(f"Route '{route.path}' targets the ui upstream '{route.upstream}', which only serves the UI bundle", 422)
 
         if upstream.type == "http" and not route.upstream_path:
             raise APIError(f"Route '{route.path}' targets an http upstream but has no upstream_path", 422)
@@ -230,12 +274,18 @@ async def _validate_ui_required_actions(
     registration: ExtensionRegistration,
     current_extension: Optional[str] = None,
 ) -> None:
+    manifest_actions = {action.name for action in registration.actions}
+    for key, upstream in registration.upstreams.items():
+        if upstream.type != "ui":
+            continue
+        other = await extension_repo.find_extension_by_ui_remote_name(upstream.remote_name, current_extension)
+        if other is not None:
+            raise APIError(f"upstream '{key}': remote_name '{upstream.remote_name}' is already used by extension '{other}'", 409)
+        action = upstream.required_action
+        if action and action not in manifest_actions and not await extension_repo.action_exists(action):
+            raise APIError(f"upstream '{key}': required_action references unknown action '{action}'", 422)
     if registration.ui is None:
         return
-    other = await extension_repo.find_extension_by_ui_remote_name(registration.ui.remote_name, current_extension)
-    if other is not None:
-        raise APIError(f"ui.remoteName '{registration.ui.remote_name}' is already used by extension '{other}'", 409)
-    manifest_actions = {action.name for action in registration.actions}
     for contribution in registration.ui.contributions:
         action_name = contribution.required_action
         if not action_name or action_name in manifest_actions:
@@ -565,13 +615,35 @@ async def list_extensions(extension_repo: ExtensionRepository) -> List[Extension
     return [await _build_detail(extension_repo, row["name"]) for row in rows]
 
 
+def user_may_download_bundle(required_action: Optional[str], user_data: Optional[dict]) -> bool:
+    """Bundle access: any signed-in user unless the `ui` upstream names a `required_action`. Evaluated
+    against current roles without a device context, like UI discovery."""
+    if not required_action:
+        return True
+    return user_data is not None and evaluate_permission(required_action, user_data, device_meta=None)
+
+
+async def get_ui_asset_target(extension_repo: ExtensionRepository, name: str) -> Optional[Dict[str, Any]]:
+    """The `ui` upstream row of an extension whose bundle may be served right now, or None (unknown,
+    disabled or UI-less). Reads current state on every call; health is diagnostic and never consulted."""
+    row = await extension_repo.get_extension_row(name)
+    if row is None or not row["enabled"]:
+        return None
+    ui_upstreams = [candidate for candidate in await extension_repo.list_upstreams(name) if candidate.get("type") == "ui"]
+    return ui_upstreams[0] if len(ui_upstreams) == 1 else None
+
+
 async def list_extension_uis(extension_repo: ExtensionRepository, user_data: Optional[dict]) -> List[ExtensionUiEntry]:
-    """UI sections of enabled extensions, sorted by name. A contribution with a
-    `requiredAction` is kept only when the user holds that action in any team role
-    (scope ignored); a user without teams keeps none of them."""
+    """UI sections of enabled extensions, sorted by name. Bundle access is applied first;
+    then a contribution with a `requiredAction` is kept only when the user holds that action in any team
+    role (scope ignored); a user without teams keeps none of them. A hidden contribution does not make its
+    code absent from a downloadable bundle."""
     entries = []
     for row in sorted(await extension_repo.list_extensions_rows(), key=lambda r: r["name"]):
         if not row["enabled"] or not row.get("ui"):
+            continue
+        upstream = next((c for c in await extension_repo.list_upstreams(row["name"]) if c.get("type") == "ui"), None)
+        if upstream is None or not user_may_download_bundle(upstream.get("required_action"), user_data):
             continue
         ui = ExtensionUi.model_validate(row["ui"])
         contributions = [
@@ -584,8 +656,8 @@ async def list_extension_uis(extension_repo: ExtensionRepository, user_data: Opt
             ExtensionUiEntry(
                 name=row["name"],
                 contractVersion=ui.contract_version,
-                entry=ui.entry,
-                remoteName=ui.remote_name,
+                entry=upstream["entry"],
+                remoteName=upstream["remote_name"],
                 contributions=contributions,
             )
         )

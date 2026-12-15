@@ -50,6 +50,12 @@ class ExtensionUpstream(Base):
     version_field = Column(Text, nullable=True, default="version")
     expected_version = Column(Text, nullable=True)
 
+    # ui upstreams (health_path/base_url are shared with http): the bundle's federation entry and
+    # remote name, and the optional permission to download it (null = any signed-in user)
+    entry = Column(Text, nullable=True)
+    remote_name = Column(Text, nullable=True)
+    required_action = Column(Text, nullable=True)
+
     # iotedge upstreams
     module_name = Column(Text, nullable=True)
     # IoT Hub device query/target-condition string (same syntax as deployment targeting)

@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 import pytest
-from constants import LAN_EDGE_TEMPLATE_VERSIONS
+from constants import BOOTSTRAP_SEMS_TEMPLATE_NAME
 from routers.smart_ems.routes.post_smart_ems_config_nat import post_smart_ems_config_nat
 from exceptions import SEMSError, UnmatchedDependency
 from routers.smart_ems.schemas import NatConfig, NatRule
@@ -39,16 +39,45 @@ async def test_post_smart_ems_config(mock_device_info, mocker):
     body = mock_edit_device.call_args[0][1]
 
     expected_variables = [
-        {"name": "nat_enabled", "variableValue": "true"},
-        {"name": "nat_machine_1", "variableValue": "machine1"},
-        {"name": "nat_machine_1_lan2", "variableValue": "192.168.178.201"},
-        {"name": "nat_machine_1_lan3", "variableValue": "172.22.220.100"},
-        {"name": "nat_machine_2", "variableValue": "machine2"},
-        {"name": "nat_machine_2_lan2", "variableValue": "192.168.178.202"},
-        {"name": "nat_machine_2_lan3", "variableValue": "172.22.220.101"}
+        {"name": "nat_rules", "variableValue": json.dumps({
+            "machine1": {"from": "lan2", "to": "lan3", "external_ip": "192.168.178.201",
+                         "internal_ip": "172.22.220.100", "mode": "both"},
+            "machine2": {"from": "lan2", "to": "lan3", "external_ip": "192.168.178.202",
+                         "internal_ip": "172.22.220.101", "mode": "both"},
+        })},
     ]
 
     assert body["variables"] == expected_variables
+
+
+@pytest.mark.asyncio
+async def test_post_smart_ems_config_any_direction(mock_device_info, mocker):
+    mock_device_info["variables"] = []
+
+    mock_config = NatConfig(
+        nat_enabled=True,
+        nat_rules=[
+            NatRule(name="lan1_to_lan2", extIp="192.168.178.201", intIp="192.168.2.20",
+                    fromInterface="lan2", toInterface="lan1", mode="dnat"),
+            NatRule(name="lan3_to_lan1", extIp="192.168.2.30", intIp="172.22.220.100",
+                    fromInterface="lan1", toInterface="lan3", mode="snat"),
+        ]
+    )
+
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+    mock_edit_device = mocker.patch('smart_ems.SmartEMS.edit_device', return_value=True)
+
+    await post_smart_ems_config_nat("test_device", mock_config)
+
+    body = mock_edit_device.call_args[0][1]
+    variables = {v["name"]: v["variableValue"] for v in body["variables"]}
+
+    assert json.loads(variables["nat_rules"]) == {
+        "lan1_to_lan2": {"from": "lan2", "to": "lan1", "external_ip": "192.168.178.201",
+                         "internal_ip": "192.168.2.20", "mode": "dnat"},
+        "lan3_to_lan1": {"from": "lan1", "to": "lan3", "external_ip": "192.168.2.30",
+                         "internal_ip": "172.22.220.100", "mode": "snat"},
+    }
 
 
 @pytest.mark.asyncio
@@ -79,14 +108,27 @@ async def test_post_smart_ems_config_remove_extra(mock_device_info, mocker):
     # Capture the body argument passed to SmartEMS.edit_device
     body = mock_edit_device.call_args[0][1]
 
-    expected_variables = [
+    # the former variables are gone, the rule is in the new one
+    assert [v["name"] for v in body["variables"]] == ["nat_rules"]
+    assert json.loads(body["variables"][0]["variableValue"]) == {
+        "machine1": {"from": "lan2", "to": "lan3", "external_ip": "192.168.178.201",
+                     "internal_ip": "172.22.220.100", "mode": "both"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_post_smart_ems_config_without_rules_removes_the_variable(mock_device_info, mocker):
+    mock_device_info["variables"] = [
+        {"name": "nat_rules", "variableValue": "{}"},
         {"name": "nat_enabled", "variableValue": "true"},
-        {"name": "nat_machine_1", "variableValue": "machine1"},
-        {"name": "nat_machine_1_lan2", "variableValue": "192.168.178.201"},
-        {"name": "nat_machine_1_lan3", "variableValue": "172.22.220.100"}
     ]
 
-    assert body["variables"] == expected_variables
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+    mock_edit_device = mocker.patch('smart_ems.SmartEMS.edit_device', return_value=True)
+
+    await post_smart_ems_config_nat("test_device", NatConfig(nat_enabled=False, nat_rules=[]))
+
+    assert mock_edit_device.call_args[0][1]["variables"] == []
 
 
 @pytest.mark.asyncio
@@ -110,7 +152,7 @@ async def test_post_smart_ems_config_out_of_subnet_range(mock_device_info, mocke
         await post_smart_ems_config_nat("test_device", mock_config)
 
     expected_message = (
-        "NAT ip address 172.22.230.100 out of range for specified LAN address 172.22.220.164 and subnet 23")
+        "NAT ip address 172.22.230.100 out of range for specified lan3 address 172.22.220.164 and subnet 23")
     assert str(excinfo.value) == expected_message
     assert excinfo.value.status_code == 400
 
@@ -159,42 +201,70 @@ async def test_post_smart_ems_config_repeat_extIp(mock_device_info, mocker):
 
 
 @pytest.mark.asyncio
-async def test_post_smart_ems_config_too_many_rules(mock_device_info, mocker):
+async def test_post_smart_ems_config_has_no_rule_limit(mock_device_info, mocker):
+    mock_device_info["variables"] = []
     mock_config = NatConfig(
         nat_enabled=True,
         nat_rules=[
-            NatRule(name="machine1", extIp="192.168.178.201",
-                    intIp="172.22.220.100"),
-            NatRule(name="machine2", extIp="192.168.178.202",
-                    intIp="172.22.220.101"),
-            NatRule(name="machine3", extIp="192.168.178.203",
-                    intIp="172.22.220.102"),
-            NatRule(name="machine4", extIp="192.168.178.204",
-                    intIp="172.22.220.103"),
-            NatRule(name="machine5", extIp="192.168.178.205",
-                    intIp="172.22.220.104"),
-            NatRule(name="machine6", extIp="192.168.178.206",
-                    intIp="172.22.220.105"),
-            NatRule(name="machine7", extIp="192.168.178.207",
-                    intIp="172.22.220.106"),
-            NatRule(name="machine8", extIp="192.168.178.208",
-                    intIp="172.22.220.107"),
-            NatRule(name="machine9", extIp="192.168.178.209",
-                    intIp="172.22.220.108"),
-            NatRule(name="machine10", extIp="192.168.178.210",
-                    intIp="172.22.220.109"),
-            NatRule(name="machine11", extIp="192.168.178.211",
-                    intIp="172.22.220.110")
+            NatRule(name=f"machine{i}", extIp=f"192.168.178.{i}", intIp=f"172.22.220.{i}")
+            for i in range(1, 31)
         ]
     )
 
     mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
-    
+    mock_edit_device = mocker.patch('smart_ems.SmartEMS.edit_device', return_value=True)
+
+    await post_smart_ems_config_nat("test_device", mock_config)
+
+    variables = {v["name"]: v["variableValue"] for v in mock_edit_device.call_args[0][1]["variables"]}
+    assert len(json.loads(variables["nat_rules"])) == 30
+
+
+@pytest.mark.asyncio
+async def test_post_smart_ems_config_same_interface(mock_device_info, mocker):
+    mock_config = NatConfig(
+        nat_enabled=True,
+        nat_rules=[NatRule(name="machine1", extIp="192.168.178.201", intIp="192.168.178.5",
+                           fromInterface="lan2", toInterface="lan2")]
+    )
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
     with pytest.raises(SEMSError) as excinfo:
         await post_smart_ems_config_nat("test_device", mock_config)
 
-    expected_message = ("maximum of 10 NAT rules allowed")
-    assert str(excinfo.value) == expected_message
+    assert str(excinfo.value) == "fromInterface and toInterface of a NAT rule must be different"
+
+
+@pytest.mark.asyncio
+async def test_post_smart_ems_config_int_ip_must_be_in_the_network_of_the_target_interface(mock_device_info, mocker):
+    # lan1 has the template default 192.168.2.1/24
+    mock_config = NatConfig(
+        nat_enabled=True,
+        nat_rules=[NatRule(name="machine1", extIp="192.168.178.201", intIp="10.0.0.5",
+                           fromInterface="lan2", toInterface="lan1")]
+    )
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
+    with pytest.raises(SEMSError) as excinfo:
+        await post_smart_ems_config_nat("test_device", mock_config)
+
+    assert str(excinfo.value) == ("NAT ip address 10.0.0.5 out of range for specified lan1 address 192.168.2.1 "
+                                  "and subnet 24")
+
+
+@pytest.mark.asyncio
+async def test_post_smart_ems_config_eg800_has_no_lan3(mock_device_info, mocker):
+    mock_device_info["hardwareVersion"] = "EG800"
+    mock_config = NatConfig(
+        nat_enabled=True,
+        nat_rules=[NatRule(name="machine1", extIp="192.168.178.201", intIp="172.22.220.100")]  # lan2 -> lan3
+    )
+    mocker.patch('smart_ems.SmartEMS.get_device_by_serial', return_value=mock_device_info)
+
+    with pytest.raises(SEMSError) as excinfo:
+        await post_smart_ems_config_nat("test_device", mock_config)
+
+    assert str(excinfo.value) == "interface lan3 is not available on this device (available: lan1, lan2)"
     assert excinfo.value.status_code == 400
 
 
@@ -312,7 +382,7 @@ async def test_post_smart_ems_config_nat_unsupported_template(mock_device_info, 
     with pytest.raises(UnmatchedDependency) as excinfo:
         await post_smart_ems_config_nat("test_device", mock_config)
 
-    expected_message = (f"this function is only supported by devices using the <{LAN_EDGE_TEMPLATE_VERSIONS}>"
+    expected_message = (f"this function is only supported by devices using the <{BOOTSTRAP_SEMS_TEMPLATE_NAME}>"
                         f" template. Currently <unsupported_template> is in use")
     assert str(excinfo.value) == expected_message
     assert excinfo.value.status_code == 400

@@ -56,6 +56,14 @@ class ExtensionMapper:
                 version_field=upstream.version_field,
                 expected_version=upstream.expected_version,
             )
+        elif upstream.type == "ui":
+            result.update(
+                base_url=upstream.base_url,
+                health_path=upstream.health_path,
+                entry=upstream.entry,
+                remote_name=upstream.remote_name,
+                required_action=upstream.required_action,
+            )
         elif upstream.type == "iotedge":
             result.update(
                 module_name=upstream.module_name,
@@ -155,7 +163,11 @@ class SqlAlchemyExtensionRepository(ExtensionRepository):
         await commit_session(self._session)
 
     async def find_extension_by_ui_remote_name(self, remote_name: str, exclude_name: Optional[str] = None) -> Optional[str]:
-        query = select(Extension.name).where(Extension.ui["remoteName"].astext == remote_name)
+        query = (
+            select(Extension.name)
+            .join(ExtensionUpstream, ExtensionUpstream.extension_id == Extension.id)
+            .where(ExtensionUpstream.type == "ui", ExtensionUpstream.remote_name == remote_name)
+        )
         if exclude_name is not None:
             query = query.where(Extension.name != exclude_name)
         result = await self._session.execute(query.limit(1))
@@ -211,6 +223,9 @@ class SqlAlchemyExtensionRepository(ExtensionRepository):
                 health_path=upstream.get("health_path"),
                 version_field=upstream.get("version_field"),
                 expected_version=upstream.get("expected_version"),
+                entry=upstream.get("entry"),
+                remote_name=upstream.get("remote_name"),
+                required_action=upstream.get("required_action"),
                 module_name=upstream.get("module_name"),
                 health_device_query=upstream.get("health_device_query"),
             )

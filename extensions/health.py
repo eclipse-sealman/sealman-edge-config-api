@@ -85,7 +85,7 @@ async def check_upstream_health(upstream: Dict[str, Any]) -> Tuple[str, Optional
     inside `_resolve_canary_agent_modules`, which is fine for the one-off registration-time
     probe but not for something that can run on every `GET /extensions` request.
     """
-    if upstream["type"] == "http":
+    if upstream["type"] in ("http", "ui"):
         coro = _check_http_upstream(upstream)
     elif upstream["type"] == "iotedge":
         coro = iotedge_upstream.check_module_health(

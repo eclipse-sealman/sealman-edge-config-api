@@ -8,7 +8,7 @@ import aiofiles
 import logging
 from azure.identity import WorkloadIdentityCredential
 from exceptions import APIError, UnmatchedDependency, IoTBackendAPIError
-from constants import SAS_TOKEN, LAN_EDGE_TEMPLATE_VERSIONS, DEVICE_SERIAL_NUMBER_PATTERN
+from constants import SAS_TOKEN, BOOTSTRAP_SEMS_TEMPLATE_NAME, DEVICE_SERIAL_NUMBER_PATTERN
 
 # IoT Hub identity registry characters; dot segments need an additional URL-safety check.
 _IOTHUB_ID_RE = re.compile(r"[A-Za-z0-9\-.%_*?!(),:=@$']{1,128}")
@@ -18,6 +18,11 @@ def validate_iothub_id(value: str) -> str:
     if not isinstance(value, str) or value in (".", "..") or not _IOTHUB_ID_RE.fullmatch(value):
         raise APIError("Invalid IoT Hub identifier", status_code=400)
     return value
+
+
+def templates_of_device_type(templates: list, device_type_id) -> list:
+    """SEMS template names are only unique per device type; keep the templates of the given device type."""
+    return [t for t in templates if str((t.get("deviceType") or {}).get("id")) == str(device_type_id)]
 
 
 def encode_iothub_id(value: str) -> str:
@@ -156,7 +161,7 @@ class DeviceInfo:
         return self._device_info["enabled"]
 
     def is_template_supported(self) -> bool:
-        return self._device_info["template"]["representation"] in LAN_EDGE_TEMPLATE_VERSIONS
+        return self._device_info["template"]["representation"] == BOOTSTRAP_SEMS_TEMPLATE_NAME
     
     def check_eligibility(self):
         if not self.is_sems_enabled():
@@ -164,7 +169,7 @@ class DeviceInfo:
                 "the device needs to be enabled in smart-ems for this function", status_code=400)
         if not self.is_template_supported():
             raise UnmatchedDependency(
-                f"this function is only supported by devices using the <{LAN_EDGE_TEMPLATE_VERSIONS}>"
+                f"this function is only supported by devices using the <{BOOTSTRAP_SEMS_TEMPLATE_NAME}>"
                 f" template. Currently <{self._device_info['template']['representation']}> is in use",
                 status_code=400)
 

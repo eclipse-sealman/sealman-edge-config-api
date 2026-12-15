@@ -2,7 +2,7 @@ from typing import Any, Dict, Optional, Protocol, runtime_checkable
 from uuid import uuid4
 
 from exceptions import ValidationError
-from field_validation import validate_value
+from field_validation import holds_file_ref, is_file_ref, validate_value
 
 
 @runtime_checkable
@@ -53,7 +53,33 @@ def materialize_defaults(
         for key, definition in type_fields.items()
         if definition.get("default") is not None
     }
-    return {**defaults, **instance_data}
+    result = {**defaults, **instance_data}
+    for key, definition in type_fields.items():
+        value = result.get(key)
+        if definition.get("type") == "list" and isinstance(value, list):
+            result[key] = [
+                materialize_defaults(item, definition.get("item_fields") or {})
+                if isinstance(item, dict) else item
+                for item in value
+            ]
+    return result
+
+
+def newly_defaulted_fields(
+    previous: Dict[str, Any], current: Dict[str, Any]
+) -> Dict[str, Any]:
+    result = {}
+    for key, definition in current.items():
+        old = previous.get(key) or {}
+        if definition.get("type") == "list":
+            columns = newly_defaulted_fields(
+                old.get("item_fields") or {}, definition.get("item_fields") or {}
+            )
+            if columns:
+                result[key] = {**definition, "item_fields": columns}
+        elif definition.get("default") is not None and old.get("default") is None:
+            result[key] = definition
+    return result
 
 
 def merge_type_fields(
@@ -85,6 +111,8 @@ def validate_instance_data(
         if field_def.get("type") == "list":
             _validate_list(field_key, value, field_def)
             continue
+        if value == "" and not field_def.get("required"):
+            continue  # an optional field may be explicitly empty, whatever its pattern/length rules
         try:
             validate_value(field_key, value, field_def)
         except ValueError as exc:
@@ -137,7 +165,10 @@ def normalize_list_values(
         for item in items:
             item_id = item.get("id")
             if item_id is None:
-                item = {**item, "id": str(uuid4())}
+                item = {
+                    **materialize_defaults(item, field_def.get("item_fields") or {}),
+                    "id": str(uuid4()),
+                }
             elif not isinstance(item_id, str) or item_id not in known_ids:
                 raise ValidationError(f"'{field_key}' has an item with an unknown id", 422)
             elif item_id in seen:
@@ -166,7 +197,31 @@ def reject_non_changeable_updates(
             raise ValidationError(f"'{field_key}' is not changeable once set", 422)
 
 
+def reject_file_reference_changes(
+    current_data: Dict[str, Any],
+    data_patch: Dict[str, Any],
+    type_fields: Dict[str, Any],
+) -> None:
+    """Raises ValidationError if the patch sets, changes or clears a file reference. Those are
+    changed only by uploading or removing a file. A value holding a reference anywhere inside it
+    (nested, or in a list row) is refused unless it equals the stored value. Clearing a reference
+    under a key that is not (or no longer) a file field of the type is allowed, so a leftover
+    custom value can be dropped.
+    """
+    for key, new_value in data_patch.items():
+        current_value = current_data.get(key)
+        if new_value == current_value:
+            continue
+        if not holds_file_ref(new_value):
+            if not is_file_ref(current_value):
+                continue
+            if new_value is None and (type_fields.get(key) or {}).get("type") != "file":
+                continue
+        raise ValidationError(f"'{key}' can only be changed by uploading or removing a file", 422)
+
+
 _LIST_KEPT_ON_TYPE_CHANGE = ("label", "description", "required", "show_in_list")
+_FILE_KEPT_ON_TYPE_CHANGE = ("label", "description", "show_in_list")
 
 
 def with_item_order(fields: Dict[str, Any]) -> Dict[str, Any]:
@@ -214,6 +269,10 @@ def patch_fields(
             result.pop(field_key, None)
         else:
             existing = dict(result.get(field_key, {}))
+            new_type = field_patch.get("type")
+            if new_type is not None and new_type != existing.get("type") and "file" in (new_type, existing.get("type")):
+                # File fields share almost no keys with other types: keep only what is common.
+                existing = {k: v for k, v in existing.items() if k in _FILE_KEPT_ON_TYPE_CHANGE}
             if "list" in (existing.get("type"), field_patch.get("type")) or field_patch.get("item_fields") is not None:
                 result[field_key] = _patch_list_field(existing, field_patch)
                 continue
@@ -262,6 +321,7 @@ class BlueprintResolver:
             data_field: resolve_fields(
                 getattr(entity, data_field) or {},
                 entity_type.fields or {},
+                apply_defaults=False,
             ),
             # The values actually stored, without type defaults substituted (internal use, e.g.
             # discovery; not part of the API responses).

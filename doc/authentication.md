@@ -35,9 +35,15 @@ access token. Configure the identity provider to emit that claim using the appro
 Entra ID app-role assignment or Keycloak role mapping.
 
 `auth.ensure_user_exists` synchronizes the database user's `is_admin` flag from that
-claim on authenticated requests. Administrators bypass ABAC action/scope checks.
+claim on authenticated requests, keeping it set for users promoted in the app (see below).
+Administrators bypass ABAC action/scope checks.
 Administrator-only dependencies, such as the one on `GET /{device}/smartems/info`,
-require the current token's `user.admin` role directly.
+require the `user.admin` role in the token or the database `is_admin` flag.
+
+An administrator can appoint or revoke further administrators with
+`PUT /auth/users/{user_id}/admin` (`{"is_admin": true|false}`), exposed in the Users tab of
+the Authorization page. This sets `users.admin_granted`; admins whose status comes only from
+the identity provider cannot be revoked here, and administrators cannot revoke themselves.
 
 `user.editor` and `user.viewer` do not have a built-in role-to-action mapping in the
 current backend. Non-administrator permissions come from database team memberships,

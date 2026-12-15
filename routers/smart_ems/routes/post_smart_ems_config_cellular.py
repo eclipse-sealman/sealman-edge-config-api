@@ -1,6 +1,6 @@
 from smart_ems import SmartEMS, generate_resp_from_device_info
 from exceptions import UnmatchedDependency, SEMSError
-from constants import LAN_EDGE_TEMPLATE_VERSIONS
+from constants import BOOTSTRAP_SEMS_TEMPLATE_NAME
 from ..schemas import CellularInterface
 
 
@@ -13,9 +13,9 @@ async def post_smart_ems_config_cellular(device: str, interface: CellularInterfa
                                   status_code=400)
 
     # check for supported template
-    if device_info["template"]["representation"] not in LAN_EDGE_TEMPLATE_VERSIONS:
+    if device_info["template"]["representation"] != BOOTSTRAP_SEMS_TEMPLATE_NAME:
         raise UnmatchedDependency(f"this function is only supported by devices using "
-                                  f"the <{LAN_EDGE_TEMPLATE_VERSIONS}> template. Currently "
+                                  f"the <{BOOTSTRAP_SEMS_TEMPLATE_NAME}> template. Currently "
                                   f"<{device_info['template']['representation']}> is in use",
                                   status_code=400)
 

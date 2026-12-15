@@ -34,7 +34,10 @@ from db.session import AsyncSessionLocal, get_repository
 from exceptions import APIError
 from routers.base_api_router import BaseAPIRouter
 
+from periodic_task import create_periodic_task
+
 from . import registry, runtime
+from .assets import asset_app, cleanup_asset_sessions
 from .schemas import (
     DeviceKeyInfo,
     DeviceKeyIssueResponse,
@@ -147,7 +150,8 @@ def _build_management_router() -> BaseAPIRouter:
         description=(
             "Open to any authenticated user (no ABAC action). Lists the `ui` section of every "
             "enabled extension; a contribution with `requiredAction` is returned only to users "
-            "who hold that action in any team role (scope ignored). Cached privately for 60s; "
+            "who hold that action in any team role (scope ignored). Extensions whose UI requires a "
+            "bundle action the user lacks are omitted. Cached privately for 60s, varying by Authorization; "
             "honours `If-None-Match`."
         ),
         response_model=List[ExtensionUiEntry],
@@ -166,7 +170,8 @@ def _build_management_router() -> BaseAPIRouter:
             separators=(",", ":"),
         )
         etag = f'"{hashlib.sha256(body.encode()).hexdigest()}"'
-        headers = {"Cache-Control": "private, max-age=60", "ETag": etag}
+        # Vary keeps a private browser cache entry from answering a different account.
+        headers = {"Cache-Control": "private, max-age=60", "ETag": etag, "Vary": "Authorization"}
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
         return Response(content=body, media_type="application/json", headers=headers)
@@ -394,10 +399,12 @@ async def _build_persisted_routes(extension_repo: ExtensionRepository, name: str
 
 
 def setup_extensions(app: FastAPI) -> None:
-    """Mounts the static /extensions management API onto the public app."""
+    """Mounts the static /extensions management API and the authenticated /ext-ui asset
+    application onto the public app."""
     global _public_app
     _public_app = app
     app.include_router(_build_management_router())
+    app.mount("/ext-ui", asset_app, name="ext-ui")
 
 
 async def hydrate_all_routes() -> None:
@@ -419,6 +426,16 @@ async def hydrate_all_routes() -> None:
             await runtime.load_all_routes(_public_app, internal_app, field_app, extension_repo)
         except Exception:
             logger.exception("Could not load extension routes; the API starts without them")
+
+
+def start_asset_session_cleanup() -> List[asyncio.Task]:
+    if not EXTENSIONS_ENABLED:
+        return []
+    return [
+        asyncio.create_task(
+            create_periodic_task(func=cleanup_asset_sessions, interval=15 * 60, initial_delay=60)
+        )
+    ]
 
 
 def start_side_apps() -> List[asyncio.Task]:

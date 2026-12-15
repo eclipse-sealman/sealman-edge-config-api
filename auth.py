@@ -243,8 +243,13 @@ async def ensure_user_exists(
 
 async def require_admin(
     auth_context: dict = Depends(ensure_user_exists),
+    user_repo: UserRepository = Depends(get_repository(UserRepository)),
 ) -> dict:
-    if Role.EDGE_CONFIG_ADMIN not in (auth_context.get("roles") or []):
+    if Role.EDGE_CONFIG_ADMIN in (auth_context.get("roles") or []):
+        return auth_context
+    # ensure_user_exists has just synced is_admin, which also covers admins granted in the app.
+    user = await user_repo.get(auth_context.get("oid") or auth_context.get("sub"))
+    if not user or not user["is_admin"]:
         raise InsufficientPermissions("Administrator role required", status_code=403)
     return auth_context
 

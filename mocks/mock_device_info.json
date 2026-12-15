@@ -79,7 +79,7 @@
   ],
   "labels": [],
   "template": {
-    "representation": "MOCK_TEST_TEMPLATE",
+    "representation": "sealman-template",
     "id": 21,
     "stagingTemplate": {
       "representation": "Test",

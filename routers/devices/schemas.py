@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -92,3 +92,17 @@ class DeviceSearchKeysResponse(BaseModel):
     keys: List[DeviceSearchKey]
     # more keys match than were returned
     has_more: bool = False
+
+
+class DeviceMaintenanceModeUpdate(BaseModel):
+    maintenance_mode: bool
+
+
+class DeviceMaintenanceModeResponse(BaseModel):
+    device_id: str
+    maintenance_mode: bool
+
+
+class DeviceMaintenanceModeListItem(DeviceMaintenanceModeResponse):
+    device_type: str
+    metadata: dict[str, Any]

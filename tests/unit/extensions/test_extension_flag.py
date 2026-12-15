@@ -36,14 +36,16 @@ async def test_disabled_extensions_do_not_hydrate_or_start_side_app(monkeypatch)
 @pytest.mark.asyncio
 async def test_enabled_extensions_hydrate_and_start_side_app(monkeypatch):
     task = Mock()
+    cleanup_task = Mock()
     hydrate_all_routes = AsyncMock()
     start_side_apps = Mock(return_value=[task])
     monkeypatch.setattr(main, "EXTENSIONS_ENABLED", True)
     monkeypatch.setattr(main, "hydrate_all_routes", hydrate_all_routes)
     monkeypatch.setattr(main, "start_side_apps", start_side_apps)
+    monkeypatch.setattr(main, "start_asset_session_cleanup", Mock(return_value=[cleanup_task]))
 
     tasks = await main._start_extensions()
 
-    assert tasks == [task]
+    assert tasks == [task, cleanup_task]
     hydrate_all_routes.assert_awaited_once_with()
     start_side_apps.assert_called_once_with()

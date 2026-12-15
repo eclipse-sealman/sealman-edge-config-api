@@ -55,6 +55,26 @@ class UpstreamHealthStatus(BaseModel):
     last_detail: Optional[str] = None
 
 
+def _check_upstream_base_url(value: str) -> str:
+    if any(character.isspace() for character in value):
+        raise ValueError("base_url must not contain whitespace")
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("base_url must be a valid HTTP URL") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("base_url must be an absolute HTTP or HTTPS URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("base_url must not contain a query string or fragment")
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    if not _http_upstream_is_allowed(parsed.hostname, port):
+        raise ValueError("base_url host and port are not in EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST")
+    return value
+
+
 class HttpUpstreamSpec(ManifestModel):
     type: Literal["http"]
     base_url: str
@@ -65,23 +85,35 @@ class HttpUpstreamSpec(ManifestModel):
     @field_validator("base_url")
     @classmethod
     def _validate_base_url(cls, value: str) -> str:
-        if any(character.isspace() for character in value):
-            raise ValueError("base_url must not contain whitespace")
-        try:
-            parsed = urlsplit(value)
-            parsed.port
-        except ValueError as exc:
-            raise ValueError("base_url must be a valid HTTP URL") from exc
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("base_url must be an absolute HTTP or HTTPS URL")
-        if parsed.username is not None or parsed.password is not None:
-            raise ValueError("base_url must not contain credentials")
-        if parsed.query or parsed.fragment:
-            raise ValueError("base_url must not contain a query string or fragment")
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-        if not _http_upstream_is_allowed(parsed.hostname, port):
-            raise ValueError("base_url host and port are not in EXTENSIONS_HTTP_UPSTREAM_ALLOWLIST")
-        return value
+        return _check_upstream_base_url(value)
+
+
+class UiUpstreamSpec(ManifestModel):
+    """An HTTP server that serves an extension's UI bundle (Module Federation remote) to the
+    Sealman API, which delivers it to signed-in browsers under /ext-ui/<extension name>/.
+    It is never a target of manifest routes. At most one per extension."""
+
+    type: Literal["ui"]
+    base_url: str
+    # Absolute app path of the federation entry, under /ext-ui/<extension name>/.
+    entry: str
+    # The federation name the bundle was built with; unique across extensions.
+    remote_name: str
+    # Optional permission to download the bundle; absent means any signed-in user.
+    required_action: Optional[str] = None
+    # Health probe path; defaults to the entry file.
+    health_path: Optional[str] = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        return _check_upstream_base_url(value)
+
+    @model_validator(mode="after")
+    def _default_health_path(self) -> "UiUpstreamSpec":
+        if not self.health_path:
+            self.health_path = self.entry
+        return self
 
 
 class IotedgeUpstreamSpec(ManifestModel):
@@ -102,7 +134,7 @@ class IotedgeUpstreamSpec(ManifestModel):
         return value
 
 
-UpstreamSpec = Annotated[Union[HttpUpstreamSpec, IotedgeUpstreamSpec], Field(discriminator="type")]
+UpstreamSpec = Annotated[Union[HttpUpstreamSpec, IotedgeUpstreamSpec, UiUpstreamSpec], Field(discriminator="type")]
 
 
 class HttpUpstreamDetail(HttpUpstreamSpec, UpstreamHealthStatus):
@@ -113,7 +145,13 @@ class IotedgeUpstreamDetail(IotedgeUpstreamSpec, UpstreamHealthStatus):
     pass
 
 
-UpstreamDetail = Annotated[Union[HttpUpstreamDetail, IotedgeUpstreamDetail], Field(discriminator="type")]
+class UiUpstreamDetail(UiUpstreamSpec, UpstreamHealthStatus):
+    pass
+
+
+UpstreamDetail = Annotated[
+    Union[HttpUpstreamDetail, IotedgeUpstreamDetail, UiUpstreamDetail], Field(discriminator="type")
+]
 
 
 class QueryParamSpec(ManifestModel):
@@ -207,9 +245,10 @@ class UiContribution(UiModel):
 
 
 class ExtensionUi(UiModel):
+    """The panels an extension contributes. Where its bundle comes from (entry, remote name, who may
+    download it) is declared by the extension's `ui` upstream."""
+
     contract_version: Literal[1] = Field(alias="contractVersion")
-    entry: str
-    remote_name: str = Field(alias="remoteName")
     contributions: List[UiContribution]
 
 
