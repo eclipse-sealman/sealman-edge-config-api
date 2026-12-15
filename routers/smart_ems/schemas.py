@@ -105,6 +105,17 @@ class SemsUpdateLanRes(BaseModel):
     updatedInterfaces: Dict[Literal["lan1", "lan2", "lan3"], LanInterface]
 
 
+class AddVpnEndpointRequest(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    physicalIp: IPv4Address
+
+
+class AddVpnEndpointResult(BaseModel):
+    name: str
+    physicalIp: IPv4Address
+    virtualIpHostPart: int
+
+
 class InterfaceConfig(BaseModel):
     lan1: LanInterface
     lan2: LanInterface
