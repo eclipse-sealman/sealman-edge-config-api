@@ -20,6 +20,7 @@ async def get_device(device_id: str, repo: DeviceRepository) -> Dict[str, Any]:
     sems_connection_status = get_sems_connection_status(smart_ems_device)
     iot_hub_status = await get_iot_hub_connection_status(device_id)
 
+    device_type = smart_ems_device.get("deviceType") or {}
     device_metadata = device.get("device_metadata") or {}
     device_status = device.get("device_status", "Unknown") or "Unknown"
 
@@ -36,5 +37,10 @@ async def get_device(device_id: str, repo: DeviceRepository) -> Dict[str, Any]:
         "createdAt": device.get("created_at"),
         "updatedAt": device.get("updated_at"),
         "lastSeenAt": smart_ems_device.get("seenAt"),
+        "deviceType": {
+            "id": device_type.get("id"),
+            "name": device_type.get("name"),
+            "deviceName": device_type.get("deviceName"),
+        },
         **sems_summary,
     }
