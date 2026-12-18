@@ -9,6 +9,7 @@ from db.repos.endpoint import EndpointRepository
 from db.repos.service import ServiceRepository
 from db.repos.user import UserRepository
 from db.session import get_repository
+from authorization.grants import load_grants
 from authorization.permission_types import get_all_permissions
 from exceptions import APIError, InsufficientPermissions
 
@@ -168,7 +169,7 @@ class ABACPermissionCheck:
         if not user_id:
             raise InsufficientPermissions("User identifier missing from token", status_code=403)
 
-        user_data = await user_repo.get_teams_with_roles_and_scopes(user_id)
+        user_data = await load_grants(auth_context, user_repo)
         if user_data is None:
             raise InsufficientPermissions("User not found", status_code=403)
 
@@ -345,7 +346,7 @@ class ABACDeviceCreateCheck:
         if not user_id:
             raise InsufficientPermissions("User identifier missing from token", status_code=403)
 
-        user_data = await user_repo.get_teams_with_roles_and_scopes(user_id)
+        user_data = await load_grants(auth_context, user_repo)
         if user_data is None:
             raise InsufficientPermissions("User not found", status_code=403)
 
@@ -409,7 +410,7 @@ class ABACAnyPermissionCheck:
         if not user_id:
             raise InsufficientPermissions("User identifier missing from token", status_code=403)
 
-        user_data = await user_repo.get_teams_with_roles_and_scopes(user_id)
+        user_data = await load_grants(auth_context, user_repo)
         if user_data is None:
             raise InsufficientPermissions("User not found", status_code=403)
 
@@ -452,7 +453,7 @@ class ABACDeviceListFilter:
         if not user_id:
             raise InsufficientPermissions("User identifier missing from token", status_code=403)
 
-        user_data = await user_repo.get_teams_with_roles_and_scopes(user_id)
+        user_data = await load_grants(auth_context, user_repo)
 
         if user_data is None:
             raise InsufficientPermissions("User not found", status_code=403)

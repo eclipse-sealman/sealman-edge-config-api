@@ -1,6 +1,7 @@
 from datetime import datetime
 from ipaddress import IPv4Address
-from pydantic import BaseModel, Field, RootModel
+import re
+from pydantic import BaseModel, Field, RootModel, field_validator
 from typing import Annotated, Any, List, Dict, Union, Literal ,Optional
 from common_schemas import IPv4SubnetStr
 from enum import Enum
@@ -95,12 +96,24 @@ class LanInterface(BaseModel):
 
 
 class SemsUpdateLan(BaseModel):
+    lan1: LanInterface | None = None
     lan2: LanInterface | None = None
     lan3: LanInterface | None = None
 
 
 class SemsUpdateLanRes(BaseModel):
-    updatedInterfaces: Dict[Literal["lan2", "lan3"], LanInterface]
+    updatedInterfaces: Dict[Literal["lan1", "lan2", "lan3"], LanInterface]
+
+
+class AddVpnEndpointRequest(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    physicalIp: IPv4Address
+
+
+class AddVpnEndpointResult(BaseModel):
+    name: str
+    physicalIp: IPv4Address
+    virtualIpHostPart: int
 
 
 class InterfaceConfig(BaseModel):
@@ -133,10 +146,18 @@ class ConfigCellular(BaseModel):
     interface: CellularInterface
 
 
+LanName = Literal["lan1", "lan2", "lan3"]
+
+
 class NatRule(BaseModel):
     name: Annotated[str, Field(pattern=r'^[a-zA-Z0-9_]+$')]
     extIp: IPv4Address
     intIp: IPv4Address
+    # extIp is added as an address on fromInterface; the machine with intIp is behind toInterface
+    fromInterface: LanName = "lan2"
+    toInterface: LanName = "lan3"
+    # both: DNAT from -> to and SNAT back | dnat: DNAT only | snat: SNAT only
+    mode: Literal["both", "dnat", "snat"] = "both"
 
 
 class NatConfig(BaseModel):
@@ -189,11 +210,13 @@ class PortForwardingRule(BaseModel):
 
     interface: Literal["lan1", "lan2", "lan3"]
 
+    protocol: Literal["tcp", "udp", "both"] = "tcp"
+
     srcPort: int = Field(
         ...,
         ge=1,
         le=65535,
-        description="Source TCP port"
+        description="Source port"
     )
 
     destAddr: IPv4Address
@@ -202,7 +225,7 @@ class PortForwardingRule(BaseModel):
         ...,
         ge=1,
         le=65535,
-        description="Destination TCP port"
+        description="Destination port"
     )
 
 
@@ -213,3 +236,35 @@ class PortForwardingConfig(BaseModel):
         if self.rules is None:
             return []
         return self.rules
+
+
+# The values are rendered into the device config as they are: only host names and IPv4 addresses are accepted.
+_NTP_HOST_PATTERN = re.compile(
+    r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
+MAX_NTP_FALLBACK_SERVERS = 4
+
+
+class NtpConfig(BaseModel):
+    # empty: the device uses its default time source
+    ntp_server: str = ""
+    # space separated; empty: the default fallback servers of the SEMS config template
+    fallback_servers: str = ""
+
+    @field_validator("ntp_server")
+    @classmethod
+    def _check_ntp_server(cls, value: str) -> str:
+        value = value.strip()
+        if value and not _NTP_HOST_PATTERN.fullmatch(value):
+            raise ValueError("ntp_server must be a host name or an IPv4 address")
+        return value
+
+    @field_validator("fallback_servers")
+    @classmethod
+    def _check_fallback_servers(cls, value: str) -> str:
+        servers = value.split()
+        if len(servers) > MAX_NTP_FALLBACK_SERVERS:
+            raise ValueError(f"at most {MAX_NTP_FALLBACK_SERVERS} fallback servers are allowed")
+        if any(not _NTP_HOST_PATTERN.fullmatch(server) for server in servers):
+            raise ValueError("fallback_servers must be host names or IPv4 addresses separated by spaces")
+        return " ".join(servers)

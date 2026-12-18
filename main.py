@@ -14,6 +14,7 @@ from auth import validate_jwt, ensure_user_exists, SWAGGER_CLIENT_ID, refresh_jw
 from contextlib import asynccontextmanager
 from constants import (
     DEVICE_CACHE_INTERVAL,
+    DEVICE_CONFIG_RECONCILE_INTERVAL,
     IOT_HUB_NAME,
     CORS_ALLOWED_ORIGINS,
     VERSION,
@@ -31,6 +32,7 @@ from db.migration import run_migrations
 from extensions import hydrate_all_routes, setup_extensions, start_asset_session_cleanup, start_side_apps
 from periodic_task import create_periodic_task
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
+from routers.smart_ems.device_config.task_processor import process_pending_config_applies
 from routers.smart_ems.password_renewal_task_processor import (
     process_password_renewal_tasks,
 )
@@ -87,7 +89,7 @@ def _register_extensions_router(target_app: FastAPI) -> None:
     if not EXTENSIONS_ENABLED:
         logger.info("Extensions disabled by EXTENSIONS_ENABLED=false")
         return
-    setup_extensions(target_app)
+    setup_extensions(target_app, CORE_ROUTERS)
 
 
 async def _start_extensions() -> list[asyncio.Task]:
@@ -150,6 +152,16 @@ async def lifespan(_: FastAPI):
                 func=process_deployment_dispatch_jobs,
                 interval=1,
                 initial_delay=5,
+            )
+        )
+    )
+
+    background_tasks.add(
+        asyncio.create_task(
+            create_periodic_task(
+                 func=process_pending_config_applies,
+                interval=DEVICE_CONFIG_RECONCILE_INTERVAL,
+                initial_delay=90,
             )
         )
     )
@@ -223,29 +235,35 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 # Unauthenticated endpoints (no global auth dependency), e.g. GET /public/branding
 app.mount("/public", public_app, name="public")
 
-# attach default routers
-app.include_router(auth)
-app.include_router(general)
-app.include_router(compose_deployment)
-app.include_router(endpoints)
-app.include_router(services)
-app.include_router(field_files)
-app.include_router(device_types)
-app.include_router(deployment_management)
-app.include_router(active_deployment)
-app.include_router(module_config)
-app.include_router(module_config_template_groups)
-app.include_router(module_config_templates)
-app.include_router(module_config_devices)
-app.include_router(smart_ems)
-app.include_router(password)
-app.include_router(cmd_proxy)
-app.include_router(network_discovery)
-app.include_router(lines)
-app.include_router(platform_config)
-app.include_router(branding)
-app.include_router(devices)
-app.include_router(ui_metrics)
+# The core routers, in matching order. The public app serves them all; the extension system also
+# mounts them on the internal app (see extensions/core_access.py), so a router is added here only.
+CORE_ROUTERS = (
+    auth,
+    general,
+    compose_deployment,
+    endpoints,
+    services,
+    field_files,
+    device_types,
+    deployment_management,
+    active_deployment,
+    module_config,
+    module_config_template_groups,
+    module_config_templates,
+    module_config_devices,
+    smart_ems,
+    password,
+    cmd_proxy,
+    network_discovery,
+    lines,
+    platform_config,
+    branding,
+    devices,
+    ui_metrics,
+)
+
+for core_router in CORE_ROUTERS:
+    app.include_router(core_router)
 
 _register_extensions_router(app)
 
