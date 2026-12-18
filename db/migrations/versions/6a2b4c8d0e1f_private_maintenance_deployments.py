@@ -1,7 +1,7 @@
 """mark device-scoped maintenance deployment copies as private
 
 Revision ID: 6a2b4c8d0e1f
-Revises: f4a5b6c7d8e9
+Revises: b5d7f9a1c3e2
 Create Date: 2026-12-15
 
 """
