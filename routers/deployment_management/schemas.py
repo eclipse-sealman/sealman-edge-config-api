@@ -133,6 +133,22 @@ class DeploymentVersionResponse(BaseModel):
     definition: dict[str, Any]
 
 
+class MaintenanceAppliedExecutionResponse(BaseModel):
+    run_id: UUID
+    content_hash: str
+    triggered_at: datetime
+
+
+class MaintenanceDeploymentResponse(BaseModel):
+    deployment_id: int
+    deployment_name: str
+    description: str | None
+    version: DeploymentVersionResponse
+    modified_deployment_applied: bool = False
+    current_changes_not_applied: bool = False
+    last_applied_execution: MaintenanceAppliedExecutionResponse | None = None
+
+
 class TargetCondition(BaseModel):
     key: str = Field(min_length=1, max_length=200)
     values: list[str] = Field(default_factory=list, max_length=100)
@@ -285,11 +301,23 @@ class DeviceDeploymentVersionOption(BaseModel):
     change_note: str
 
 
+class AutomaticDeviceDeploymentResponse(BaseModel):
+    deployment_id: int
+    deployment_name: str
+    desired_version_id: int
+    desired_version: int
+    state: str
+    last_triggered_at: datetime
+    last_run_id: UUID
+
+
 class DeviceDeploymentResponse(BaseModel):
     deployment_id: int
     deployment_name: str
     deployment_type: str
     source: str
+    latest_trigger_source: str | None = None
+    original_automatic_deployment: AutomaticDeviceDeploymentResponse | None = None
     rule_name: str | None = None
     desired_version_id: int
     desired_version: int

@@ -10,6 +10,8 @@ class Device(Base):
     type_id = Column(Text, ForeignKey("device_types.type_id"), nullable=False)
     device_data = Column(JSONB, nullable=False, default=dict)
     maintenance_mode = Column(Boolean, nullable=False, default=False, server_default="false")
+    maintenance_mode_started_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    maintenance_mode_baseline_hash = Column(Text, nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     endpoints = relationship(

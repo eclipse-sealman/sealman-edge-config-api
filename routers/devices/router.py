@@ -1,8 +1,9 @@
 from typing import List, Literal, Optional
+from datetime import datetime, timezone
 from fastapi import Depends, Query, Request
 from fastapi import HTTPException
 from auth import validate_jwt
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from routers.base_api_router import BaseAPIRouter
 from authorization.abac_permission_check import (
@@ -98,19 +99,23 @@ async def set_device_maintenance_mode(
     session: AsyncSession = Depends(get_db),
     _=Depends(ABACPermissionCheck(Device.METADATA_WRITE, device_path="device_id")),
 ):
-    result = await session.execute(
-        update(DeviceModel)
+    device = await session.scalar(
+        select(DeviceModel)
         .where(DeviceModel.device_id == device_id)
-        .values(maintenance_mode=body.maintenance_mode)
-        .returning(DeviceModel.device_id, DeviceModel.maintenance_mode)
+        .with_for_update()
     )
-    row = result.one_or_none()
-    if row is None:
+    if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
+    if body.maintenance_mode != device.maintenance_mode:
+        device.maintenance_mode_started_at = (
+            datetime.now(timezone.utc) if body.maintenance_mode else None
+        )
+        device.maintenance_mode_baseline_hash = None
+        device.maintenance_mode = body.maintenance_mode
     await session.commit()
     return DeviceMaintenanceModeResponse(
-        device_id=row.device_id,
-        maintenance_mode=row.maintenance_mode,
+        device_id=device.device_id,
+        maintenance_mode=device.maintenance_mode,
     )
 
 
