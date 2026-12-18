@@ -116,6 +116,12 @@ class DeviceDetailConnectionStatus(BaseModel):
     vpn: str
 
 
+class DeviceDetailDeviceType(BaseModel):
+    id: Optional[int] = None
+    name: Optional[str] = None
+    deviceName: Optional[str] = None
+
+
 class DeviceDetailResponse(BaseModel):
     deviceId: str
     connectionStatus: DeviceDetailConnectionStatus
@@ -127,6 +133,7 @@ class DeviceDetailResponse(BaseModel):
     lastSeenAt: Optional[str] = None
     template: Optional[str] = None
     cellular: bool = False
+    deviceType: Optional[DeviceDetailDeviceType] = None
     createdAt: Optional[datetime] = None
     updatedAt: Optional[datetime] = None
 
