@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import Text, func, select
@@ -39,6 +39,8 @@ from .schemas import (
     ComposeDefinition,
     DeploymentHistoryItem,
     DeploymentHistoryResponse,
+    MaintenanceDeploymentResponse,
+    MaintenanceAppliedExecutionResponse,
     DeploymentResponse,
     DeploymentRunDeviceResponse,
     DeploymentRunDetailResponse,
@@ -47,6 +49,7 @@ from .schemas import (
     DeploymentRunPreviewResponse,
     DeploymentRunResponse,
     DeploymentRunWrite,
+    AutomaticDeviceDeploymentResponse,
     DeploymentVersionResponse,
     DeploymentVersionWrite,
     DeploymentWrite,
@@ -64,6 +67,10 @@ from .schemas import (
     TargetRuleValuesResponse,
     TargetRuleVersionResponse,
     TargetRuleWrite,
+)
+from routers.devices.schemas import (
+    DeviceMaintenanceModeResponse,
+    DeviceMaintenanceModeUpdate,
 )
 from .registry_catalog import (
     RegistryCatalogError,
@@ -140,6 +147,78 @@ def _deployment_version_response(
         change_note=version.change_note,
         created_at=version.created_at,
         definition=json.loads(version.definition),
+    )
+
+
+async def _maintenance_deployment_response(
+    session: AsyncSession,
+    device: DeviceModel,
+    deployment: Deployment,
+    version: DeploymentVersion,
+) -> MaintenanceDeploymentResponse:
+    if device.maintenance_mode and (
+        device.maintenance_mode_started_at is None
+        or device.maintenance_mode_baseline_hash is None
+    ):
+        if device.maintenance_mode_started_at is None:
+            device.maintenance_mode_started_at = datetime.now(timezone.utc)
+        if device.maintenance_mode_baseline_hash is None:
+            device.maintenance_mode_baseline_hash = version.content_hash
+        await session.commit()
+
+    applied_executions = []
+    if device.maintenance_mode_started_at is not None:
+        applied_executions = (
+            await session.scalars(
+                select(DeploymentExecution)
+                .join(
+                    DeviceDeployment,
+                    DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+                )
+                .where(
+                    DeviceDeployment.device_id == device.device_id,
+                    DeviceDeployment.deployment_id == deployment.id,
+                    DeploymentExecution.trigger_source == "MAINTENANCE",
+                    func.upper(DeploymentExecution.state) == "APPLIED",
+                    DeploymentExecution.triggered_at
+                    >= device.maintenance_mode_started_at,
+                )
+                .order_by(
+                    DeploymentExecution.triggered_at.desc(),
+                    DeploymentExecution.generation.desc(),
+                )
+            )
+        ).all()
+    return MaintenanceDeploymentResponse(
+        deployment_id=deployment.id,
+        deployment_name=deployment.name,
+        description=deployment.description,
+        version=_deployment_version_response(version),
+        modified_deployment_applied=bool(
+            device.maintenance_mode_baseline_hash
+            and any(
+                execution.content_hash != device.maintenance_mode_baseline_hash
+                for execution in applied_executions
+            )
+        ),
+        current_changes_not_applied=bool(
+            device.maintenance_mode_baseline_hash
+            and version.content_hash
+            != (
+                applied_executions[0].content_hash
+                if applied_executions
+                else device.maintenance_mode_baseline_hash
+            )
+        ),
+        last_applied_execution=(
+            MaintenanceAppliedExecutionResponse(
+                run_id=applied_executions[0].run_id,
+                content_hash=applied_executions[0].content_hash,
+                triggered_at=applied_executions[0].triggered_at,
+            )
+            if applied_executions
+            else None
+        ),
     )
 
 
@@ -276,7 +355,10 @@ async def list_deployment_definitions(
     deployments = (
         await session.scalars(
             select(Deployment)
-            .where(Deployment.deleted_at.is_(None))
+            .where(
+                Deployment.deleted_at.is_(None),
+                Deployment.maintenance_device_id.is_(None),
+            )
             .order_by(Deployment.name)
         )
     ).all()
@@ -326,7 +408,11 @@ async def update_deployment_definition(
     _=_config_write,
 ):
     deployment = await session.get(Deployment, deployment_id)
-    if deployment is None or deployment.deleted_at is not None:
+    if (
+        deployment is None
+        or deployment.deleted_at is not None
+        or deployment.maintenance_device_id is not None
+    ):
         raise HTTPException(status_code=404, detail="Deployment definition not found")
     if deployment.deployment_type != body.deployment_type:
         has_versions = await session.scalar(
@@ -368,7 +454,11 @@ async def list_deployment_versions(
     _=_config_read,
 ):
     deployment = await session.get(Deployment, deployment_id)
-    if deployment is None or deployment.deleted_at is not None:
+    if (
+        deployment is None
+        or deployment.deleted_at is not None
+        or deployment.maintenance_device_id is not None
+    ):
         raise HTTPException(status_code=404, detail="Deployment definition not found")
     versions = (
         await session.scalars(
@@ -392,7 +482,11 @@ async def create_deployment_version(
     _=_config_write,
 ):
     deployment = await session.get(Deployment, deployment_id)
-    if deployment is None or deployment.deleted_at is not None:
+    if (
+        deployment is None
+        or deployment.deleted_at is not None
+        or deployment.maintenance_device_id is not None
+    ):
         raise HTTPException(status_code=404, detail="Deployment definition not found")
 
     definition_model = (
@@ -864,6 +958,11 @@ async def _resolve_rule_preview(
     deployment = await session.get(Deployment, deployment_version.deployment_id)
     if deployment is None or deployment.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Deployment definition not found")
+    if deployment.maintenance_device_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="Maintenance deployment copies can only be executed from maintenance mode",
+        )
     if deployment.deployment_type != "IOTEDGE":
         raise HTTPException(
             status_code=422,
@@ -946,6 +1045,8 @@ async def _queue_run(
     device_ids: list[str],
     idempotency_key: UUID,
     source: str,
+    preserve_assignment_source: bool = False,
+    commit: bool = True,
 ) -> DeploymentRun:
     run = DeploymentRun(
         deployment_id=deployment.id,
@@ -987,8 +1088,16 @@ async def _queue_run(
             set_={
                 "desired_version_id": statement.excluded.desired_version_id,
                 "desired_state": statement.excluded.desired_state,
-                "source": statement.excluded.source,
-                "rule_version_id": statement.excluded.rule_version_id,
+                "source": (
+                    DeviceDeployment.source
+                    if preserve_assignment_source
+                    else statement.excluded.source
+                ),
+                "rule_version_id": (
+                    DeviceDeployment.rule_version_id
+                    if preserve_assignment_source
+                    else statement.excluded.rule_version_id
+                ),
                 "assignment_generation": DeviceDeployment.assignment_generation + 1,
             },
         ).returning(
@@ -1040,8 +1149,353 @@ async def _queue_run(
         )
         for device_id in device_ids
     )
-    await session.commit()
+    if commit:
+        await session.commit()
     return run
+
+
+async def _reset_maintenance_deployment_copy(
+    session: AsyncSession,
+    device_id: str,
+    original_deployment: Deployment,
+    original_version: DeploymentVersion,
+) -> None:
+    maintenance_deployment = await session.scalar(
+        select(Deployment)
+        .where(Deployment.maintenance_device_id == device_id)
+        .with_for_update()
+    )
+    if maintenance_deployment is None:
+        maintenance_deployment = Deployment(
+            name=f"{original_deployment.name} [maintenance {device_id}]",
+            deployment_type="IOTEDGE",
+            description=original_deployment.description,
+            maintenance_device_id=device_id,
+        )
+        session.add(maintenance_deployment)
+        await session.flush()
+    else:
+        maintenance_deployment.name = (
+            f"{original_deployment.name} [maintenance {device_id}]"
+        )
+        maintenance_deployment.description = original_deployment.description
+
+    maintenance_version = await session.scalar(
+        select(DeploymentVersion)
+        .where(DeploymentVersion.deployment_id == maintenance_deployment.id)
+        .with_for_update()
+    )
+    if maintenance_version is None:
+        maintenance_version = DeploymentVersion(
+            deployment_id=maintenance_deployment.id,
+            version=1,
+            content_hash=original_version.content_hash,
+            definition=original_version.definition,
+            change_note=(
+                f"Copy of {original_deployment.name} v{original_version.version}"
+            ),
+        )
+        session.add(maintenance_version)
+    else:
+        maintenance_version.content_hash = original_version.content_hash
+        maintenance_version.definition = original_version.definition
+        maintenance_version.change_note = (
+            f"Copy of {original_deployment.name} v{original_version.version}"
+        )
+
+
+@deployment_management.post(
+    "/devices/{device_id}/maintenance-mode",
+    response_model=DeviceMaintenanceModeResponse,
+    dependencies=[_device_read, _device_deploy],
+)
+async def set_device_maintenance_mode(
+    device_id: str,
+    body: DeviceMaintenanceModeUpdate,
+    session: AsyncSession = Depends(get_db),
+):
+    device = await session.scalar(
+        select(DeviceModel)
+        .where(DeviceModel.device_id == device_id)
+        .with_for_update()
+    )
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+
+    if body.maintenance_mode:
+        if not device.maintenance_mode:
+            baseline_hash = None
+            original_row = (
+                await session.execute(
+                    select(DeploymentExecution, Deployment, DeploymentVersion)
+                    .join(
+                        DeviceDeployment,
+                        DeploymentExecution.device_deployment_id
+                        == DeviceDeployment.id,
+                    )
+                    .join(
+                        DeploymentVersion,
+                        DeploymentExecution.deployment_version_id
+                        == DeploymentVersion.id,
+                    )
+                    .join(Deployment, DeploymentVersion.deployment_id == Deployment.id)
+                    .where(
+                        DeviceDeployment.device_id == device_id,
+                        DeploymentExecution.trigger_source == "TARGET_RULE",
+                        Deployment.deleted_at.is_(None),
+                        Deployment.maintenance_device_id.is_(None),
+                    )
+                    .order_by(
+                        DeploymentExecution.triggered_at.desc(),
+                        DeploymentExecution.generation.desc(),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if original_row is not None:
+                _, original_deployment, original_version = original_row
+                if original_deployment.deployment_type != "IOTEDGE":
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Only IoT Edge automatic deployments can be copied",
+                    )
+                await _reset_maintenance_deployment_copy(
+                    session,
+                    device_id,
+                    original_deployment,
+                    original_version,
+                )
+                baseline_hash = original_version.content_hash
+            else:
+                maintenance_deployment = await session.scalar(
+                    select(Deployment).where(
+                        Deployment.maintenance_device_id == device_id
+                    )
+                )
+                if maintenance_deployment is not None:
+                    maintenance_version = await session.scalar(
+                        select(DeploymentVersion).where(
+                            DeploymentVersion.deployment_id == maintenance_deployment.id
+                        )
+                    )
+                    baseline_hash = (
+                        maintenance_version.content_hash
+                        if maintenance_version is not None
+                        else None
+                    )
+            device.maintenance_mode_started_at = datetime.now(timezone.utc)
+            device.maintenance_mode_baseline_hash = baseline_hash
+        elif device.maintenance_mode_started_at is None:
+            device.maintenance_mode_started_at = datetime.now(timezone.utc)
+            maintenance_deployment = await session.scalar(
+                select(Deployment).where(
+                    Deployment.maintenance_device_id == device_id
+                )
+            )
+            if maintenance_deployment is not None:
+                maintenance_version = await session.scalar(
+                    select(DeploymentVersion).where(
+                        DeploymentVersion.deployment_id == maintenance_deployment.id
+                    )
+                )
+                device.maintenance_mode_baseline_hash = (
+                    maintenance_version.content_hash
+                    if maintenance_version is not None
+                    else None
+                )
+        device.maintenance_mode = True
+        await session.commit()
+        return DeviceMaintenanceModeResponse(
+            device_id=device.device_id,
+            maintenance_mode=device.maintenance_mode,
+        )
+
+    if not device.maintenance_mode:
+        return DeviceMaintenanceModeResponse(
+            device_id=device.device_id,
+            maintenance_mode=False,
+        )
+
+    maintenance_execution = None
+    if device.maintenance_mode_started_at is not None:
+        maintenance_execution = await session.scalar(
+            select(DeploymentExecution.id)
+            .join(
+                DeviceDeployment,
+                DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+            )
+            .where(
+                DeviceDeployment.device_id == device_id,
+                DeploymentExecution.trigger_source == "MAINTENANCE",
+                DeploymentExecution.state == "APPLIED",
+                DeploymentExecution.triggered_at
+                >= device.maintenance_mode_started_at,
+            )
+            .limit(1)
+        )
+    if maintenance_execution is None:
+        device.maintenance_mode = False
+        device.maintenance_mode_started_at = None
+        device.maintenance_mode_baseline_hash = None
+        await session.commit()
+        return DeviceMaintenanceModeResponse(
+            device_id=device.device_id,
+            maintenance_mode=device.maintenance_mode,
+        )
+
+    original_row = (
+        await session.execute(
+            select(
+                DeploymentExecution,
+                Deployment,
+                DeploymentVersion,
+                DeploymentTargetRuleVersion,
+            )
+            .join(
+                DeviceDeployment,
+                DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+            )
+            .join(
+                DeploymentVersion,
+                DeploymentExecution.deployment_version_id == DeploymentVersion.id,
+            )
+            .join(Deployment, DeploymentVersion.deployment_id == Deployment.id)
+            .join(
+                DeploymentTargetRuleVersion,
+                DeploymentExecution.rule_version_id
+                == DeploymentTargetRuleVersion.id,
+            )
+            .where(
+                DeviceDeployment.device_id == device_id,
+                DeploymentExecution.trigger_source == "TARGET_RULE",
+                Deployment.deleted_at.is_(None),
+                Deployment.maintenance_device_id.is_(None),
+            )
+            .order_by(
+                DeploymentExecution.triggered_at.desc(),
+                DeploymentExecution.generation.desc(),
+            )
+            .limit(1)
+        )
+    ).first()
+    if original_row is None:
+        maintenance_deployment = await session.scalar(
+            select(Deployment)
+            .where(Deployment.maintenance_device_id == device_id)
+            .with_for_update()
+        )
+        cleanup_definition = EdgeRuntime().model_dump(mode="json")
+        cleanup_definition["modules"] = []
+        serialized = json.dumps(
+            cleanup_definition, sort_keys=True, separators=(",", ":")
+        )
+        content_hash = (
+            f"sha256:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"
+        )
+        if maintenance_deployment is None:
+            maintenance_deployment = Deployment(
+                name=f"Maintenance cleanup [{device_id}]",
+                deployment_type="IOTEDGE",
+                description="System-module-only cleanup deployment",
+                maintenance_device_id=device_id,
+            )
+            session.add(maintenance_deployment)
+            await session.flush()
+            maintenance_version = DeploymentVersion(
+                deployment_id=maintenance_deployment.id,
+                version=1,
+                content_hash=content_hash,
+                definition=serialized,
+                change_note="System-module-only cleanup",
+            )
+            session.add(maintenance_version)
+            await session.flush()
+        else:
+            maintenance_version = await session.scalar(
+                select(DeploymentVersion)
+                .where(
+                    DeploymentVersion.deployment_id == maintenance_deployment.id
+                )
+                .with_for_update()
+            )
+            if maintenance_version is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Maintenance deployment copy has no version",
+                )
+            maintenance_version.definition = serialized
+            maintenance_version.content_hash = content_hash
+            maintenance_version.change_note = "System-module-only cleanup"
+
+        cleanup_rule_name = f"__maintenance_single_device__:{device_id}"
+        cleanup_rule = await session.scalar(
+            select(DeploymentTargetRule)
+            .where(DeploymentTargetRule.name == cleanup_rule_name)
+            .with_for_update()
+        )
+        if cleanup_rule is None:
+            cleanup_rule = DeploymentTargetRule(
+                name=cleanup_rule_name,
+                deleted_at=datetime.now(timezone.utc),
+            )
+            session.add(cleanup_rule)
+            await session.flush()
+            cleanup_rule_version = DeploymentTargetRuleVersion(
+                rule_id=cleanup_rule.id,
+                version=1,
+                expression={"expression": [], "excluded_device_ids": []},
+            )
+            session.add(cleanup_rule_version)
+            await session.flush()
+        else:
+            cleanup_rule_version = await session.scalar(
+                select(DeploymentTargetRuleVersion)
+                .where(DeploymentTargetRuleVersion.rule_id == cleanup_rule.id)
+                .order_by(DeploymentTargetRuleVersion.version.desc())
+                .limit(1)
+            )
+            if cleanup_rule_version is None:
+                raise HTTPException(
+                    status_code=409, detail="Maintenance target rule is invalid"
+                )
+
+        deployment_to_queue = maintenance_deployment
+        version_to_queue = maintenance_version
+        rule_version_to_queue = cleanup_rule_version
+    else:
+        _, deployment_to_queue, version_to_queue, rule_version_to_queue = original_row
+        if deployment_to_queue.deployment_type != "IOTEDGE":
+            raise HTTPException(
+                status_code=422,
+                detail="Only IoT Edge automatic deployments can be restored",
+            )
+
+    try:
+        await _queue_run(
+            session,
+            deployment_to_queue,
+            version_to_queue,
+            rule_version_to_queue,
+            [device_id],
+            uuid4(),
+            "DEVICE",
+            commit=False,
+        )
+        device.maintenance_mode = False
+        device.maintenance_mode_started_at = None
+        device.maintenance_mode_baseline_hash = None
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Could not schedule the original automatic deployment",
+        ) from error
+
+    return DeviceMaintenanceModeResponse(
+        device_id=device.device_id,
+        maintenance_mode=device.maintenance_mode,
+    )
 
 
 @deployment_management.post(
@@ -1092,6 +1546,11 @@ async def create_deployment_run(
     deployment = await session.get(Deployment, deployment_version.deployment_id)
     if deployment is None or deployment.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Deployment definition not found")
+    if deployment.maintenance_device_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="Maintenance deployment copies can only be executed from maintenance mode",
+        )
     if deployment.deployment_type != "IOTEDGE":
         raise HTTPException(
             status_code=422,
@@ -1223,6 +1682,42 @@ async def list_device_deployments(
     if not rows:
         return []
 
+    automatic_row = (
+        await session.execute(
+            select(DeploymentExecution, Deployment, DeploymentVersion)
+            .join(
+                DeviceDeployment,
+                DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+            )
+            .join(
+                DeploymentVersion,
+                DeploymentExecution.deployment_version_id == DeploymentVersion.id,
+            )
+            .join(Deployment, DeploymentVersion.deployment_id == Deployment.id)
+            .where(
+                DeviceDeployment.device_id == device_id,
+                DeploymentExecution.trigger_source == "TARGET_RULE",
+            )
+            .order_by(
+                DeploymentExecution.triggered_at.desc(),
+                DeploymentExecution.generation.desc(),
+            )
+            .limit(1)
+        )
+    ).first()
+    original_automatic = None
+    if automatic_row is not None:
+        automatic_execution, automatic_deployment, automatic_version = automatic_row
+        original_automatic = AutomaticDeviceDeploymentResponse(
+            deployment_id=automatic_deployment.id,
+            deployment_name=automatic_deployment.name,
+            desired_version_id=automatic_version.id,
+            desired_version=automatic_version.version,
+            state=automatic_execution.state,
+            last_triggered_at=automatic_execution.triggered_at,
+            last_run_id=automatic_execution.run_id,
+        )
+
     latest_execution: dict[int, DeploymentExecution] = {}
     executions = (
         await session.scalars(
@@ -1232,7 +1727,10 @@ async def list_device_deployments(
                     [assignment.id for assignment, *_ in rows]
                 )
             )
-            .order_by(DeploymentExecution.triggered_at.desc())
+            .order_by(
+            DeploymentExecution.triggered_at.desc(),
+            DeploymentExecution.generation.desc(),
+            )
         )
     ).all()
     for execution in executions:
@@ -1265,6 +1763,10 @@ async def list_device_deployments(
             deployment_name=deployment.name,
             deployment_type=deployment.deployment_type,
             source=assignment.source,
+            latest_trigger_source=latest_execution[assignment.id].trigger_source
+            if assignment.id in latest_execution
+            else None,
+            original_automatic_deployment=original_automatic,
             rule_name=rule_name,
             desired_version_id=desired_version.id,
             desired_version=desired_version.version,
@@ -1326,6 +1828,11 @@ async def create_device_deployment_run(
     deployment = await session.get(Deployment, deployment_version.deployment_id)
     if deployment is None or deployment.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Deployment definition not found")
+    if deployment.maintenance_device_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="Maintenance deployment copies can only be executed from maintenance mode",
+        )
     if deployment.deployment_type != "IOTEDGE":
         raise HTTPException(
             status_code=422,
@@ -1362,6 +1869,314 @@ async def create_device_deployment_run(
             [device_id],
             body.idempotency_key,
             "DEVICE",
+        )
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409, detail="Could not create deployment run"
+        ) from error
+    await session.refresh(run)
+    return _run_response(run, deployment, deployment_version, rule, rule_version)
+
+
+@deployment_management.post(
+    "/devices/{device_id}/maintenance-deployment",
+    response_model=MaintenanceDeploymentResponse,
+    status_code=201,
+    dependencies=[_device_read, _device_deploy],
+)
+async def ensure_maintenance_deployment(
+    device_id: str,
+    session: AsyncSession = Depends(get_db),
+):
+    device = await session.scalar(
+        select(DeviceModel)
+        .where(DeviceModel.device_id == device_id)
+        .with_for_update()
+    )
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+
+    maintenance_deployment = await session.scalar(
+        select(Deployment).where(Deployment.maintenance_device_id == device_id)
+    )
+    if maintenance_deployment is not None:
+        maintenance_version = await session.scalar(
+            select(DeploymentVersion).where(
+                DeploymentVersion.deployment_id == maintenance_deployment.id
+            )
+        )
+        if maintenance_version is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Maintenance deployment copy has no version",
+            )
+        return await _maintenance_deployment_response(
+            session, device, maintenance_deployment, maintenance_version
+        )
+
+    original_row = (
+        await session.execute(
+            select(DeploymentExecution, Deployment, DeploymentVersion)
+            .join(
+                DeviceDeployment,
+                DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+            )
+            .join(
+                DeploymentVersion,
+                DeploymentExecution.deployment_version_id == DeploymentVersion.id,
+            )
+            .join(Deployment, DeploymentVersion.deployment_id == Deployment.id)
+            .where(
+                DeviceDeployment.device_id == device_id,
+                DeploymentExecution.trigger_source == "TARGET_RULE",
+                Deployment.deleted_at.is_(None),
+                Deployment.maintenance_device_id.is_(None),
+            )
+            .order_by(
+                DeploymentExecution.triggered_at.desc(),
+                DeploymentExecution.generation.desc(),
+            )
+            .limit(1)
+        )
+    ).first()
+    if original_row is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This device has no original automatic deployment to copy",
+        )
+
+    _, original_deployment, original_version = original_row
+    if original_deployment.deployment_type != "IOTEDGE":
+        raise HTTPException(
+            status_code=422,
+            detail="Only IoT Edge automatic deployments can be copied",
+        )
+
+    maintenance_deployment = Deployment(
+        name=f"{original_deployment.name} [maintenance {device_id}]",
+        deployment_type="IOTEDGE",
+        description=original_deployment.description,
+        maintenance_device_id=device_id,
+    )
+    session.add(maintenance_deployment)
+    await session.flush()
+    maintenance_version = DeploymentVersion(
+        deployment_id=maintenance_deployment.id,
+        version=1,
+        content_hash=original_version.content_hash,
+        definition=original_version.definition,
+        change_note=f"Copy of {original_deployment.name} v{original_version.version}",
+    )
+    session.add(maintenance_version)
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        maintenance_deployment = await session.scalar(
+            select(Deployment).where(Deployment.maintenance_device_id == device_id)
+        )
+        if maintenance_deployment is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Could not create the maintenance deployment copy",
+            ) from error
+        maintenance_version = await session.scalar(
+            select(DeploymentVersion).where(
+                DeploymentVersion.deployment_id == maintenance_deployment.id
+            )
+        )
+        if maintenance_version is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Maintenance deployment copy has no version",
+            ) from error
+        return await _maintenance_deployment_response(
+            session, device, maintenance_deployment, maintenance_version
+        )
+    await session.refresh(maintenance_deployment)
+    await session.refresh(maintenance_version)
+    return await _maintenance_deployment_response(
+        session, device, maintenance_deployment, maintenance_version
+    )
+
+
+@deployment_management.put(
+    "/devices/{device_id}/maintenance-deployment",
+    response_model=MaintenanceDeploymentResponse,
+    dependencies=[_device_read, _device_deploy],
+)
+async def update_maintenance_deployment(
+    device_id: str,
+    body: DeploymentVersionWrite,
+    session: AsyncSession = Depends(get_db),
+):
+    deployment = await session.scalar(
+        select(Deployment)
+        .where(Deployment.maintenance_device_id == device_id)
+        .with_for_update()
+    )
+    if deployment is None:
+        raise HTTPException(status_code=404, detail="Maintenance deployment not found")
+    active_execution = await session.scalar(
+        select(DeploymentExecution.id)
+        .join(
+            DeviceDeployment,
+            DeploymentExecution.device_deployment_id == DeviceDeployment.id,
+        )
+        .where(
+            DeviceDeployment.deployment_id == deployment.id,
+            func.upper(DeploymentExecution.state).in_(
+                {"PENDING", "QUEUED", "DISPATCHING", "SUBMITTED"}
+            ),
+        )
+        .limit(1)
+    )
+    if active_execution is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for the current maintenance deployment to finish before editing it",
+        )
+    version = await session.scalar(
+        select(DeploymentVersion)
+        .where(DeploymentVersion.deployment_id == deployment.id)
+        .with_for_update()
+    )
+    if version is None:
+        raise HTTPException(status_code=409, detail="Maintenance deployment has no version")
+
+    try:
+        definition = IoTEdgeDefinition.model_validate(body.definition).model_dump(
+            mode="json"
+        )
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    module_names = [module["name"].strip() for module in definition["modules"]]
+    if any(not name for name in module_names) or len(module_names) != len(set(module_names)):
+        raise HTTPException(
+            status_code=422,
+            detail="Module names must be non-empty and unique",
+        )
+
+    serialized = json.dumps(definition, sort_keys=True, separators=(",", ":"))
+    version.definition = serialized
+    version.content_hash = (
+        f"sha256:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}"
+    )
+    version.change_note = body.change_note
+    await session.commit()
+    await session.refresh(deployment)
+    await session.refresh(version)
+    device = await session.get(DeviceModel, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return await _maintenance_deployment_response(
+        session, device, deployment, version
+    )
+
+
+@deployment_management.post(
+    "/devices/{device_id}/maintenance-executions",
+    response_model=DeploymentRunResponse,
+    status_code=201,
+    dependencies=[_device_read, _device_deploy],
+)
+async def create_maintenance_device_deployment_run(
+    device_id: str,
+    body: DeviceDeploymentRunWrite,
+    session: AsyncSession = Depends(get_db),
+):
+    device = await session.get(DeviceModel, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if not device.maintenance_mode:
+        raise HTTPException(
+            status_code=422,
+            detail="The device must be in maintenance mode for a maintenance deployment",
+        )
+
+    existing_row = (
+        await session.execute(
+            _run_query().where(DeploymentRun.idempotency_key == body.idempotency_key)
+        )
+    ).first()
+    if existing_row is not None:
+        existing, deployment, deployment_version, rule, rule_version = existing_row
+        counts = await _visible_run_counts(session, existing.id, {device_id})
+        if (
+            counts is None
+            or deployment_version.id != body.deployment_version_id
+            or deployment.maintenance_device_id != device_id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency key was already used for a different rollout",
+            )
+        return _run_response(
+            existing, deployment, deployment_version, rule, rule_version, counts
+        )
+
+    deployment_version = await session.scalar(
+        select(DeploymentVersion)
+        .where(DeploymentVersion.id == body.deployment_version_id)
+        .with_for_update()
+    )
+    if deployment_version is None:
+        raise HTTPException(status_code=404, detail="Deployment version not found")
+    deployment = await session.get(Deployment, deployment_version.deployment_id)
+    if deployment is None or deployment.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Deployment definition not found")
+    if deployment.maintenance_device_id != device_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Only this device's maintenance deployment copy can be executed",
+        )
+    if deployment.deployment_type != "IOTEDGE":
+        raise HTTPException(
+            status_code=422,
+            detail="Only IoT Edge deployment definitions can be executed",
+        )
+
+    rule_name = f"__maintenance_single_device__:{device_id}"
+    rule = await session.scalar(
+        select(DeploymentTargetRule)
+        .where(DeploymentTargetRule.name == rule_name)
+        .with_for_update()
+    )
+    if rule is None:
+        rule = DeploymentTargetRule(
+            name=rule_name,
+            deleted_at=datetime.now(timezone.utc),
+        )
+        session.add(rule)
+        await session.flush()
+        rule_version = DeploymentTargetRuleVersion(
+            rule_id=rule.id,
+            version=1,
+            expression={"expression": [], "excluded_device_ids": []},
+        )
+        session.add(rule_version)
+        await session.flush()
+    else:
+        rule_version = await session.scalar(
+            select(DeploymentTargetRuleVersion)
+            .where(DeploymentTargetRuleVersion.rule_id == rule.id)
+            .order_by(DeploymentTargetRuleVersion.version.desc())
+            .limit(1)
+        )
+        if rule_version is None:
+            raise HTTPException(status_code=409, detail="Maintenance target rule is invalid")
+
+    try:
+        run = await _queue_run(
+            session,
+            deployment,
+            deployment_version,
+            rule_version,
+            [device_id],
+            body.idempotency_key,
+            "MAINTENANCE",
+            preserve_assignment_source=True,
         )
     except IntegrityError as error:
         await session.rollback()

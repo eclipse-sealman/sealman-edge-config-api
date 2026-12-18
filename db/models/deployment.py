@@ -11,12 +11,21 @@ from db.base import Base
 
 class Deployment(Base):
     __tablename__ = "deployments"
-    __table_args__ = (UniqueConstraint("name", name="uq_deployments_name"),)
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_deployments_name"),
+        UniqueConstraint(
+            "maintenance_device_id",
+            name="uq_deployments_maintenance_device_id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     deployment_type: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    maintenance_device_id: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), nullable=False
     )
