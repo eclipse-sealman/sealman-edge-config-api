@@ -126,12 +126,16 @@ def _create_device_mocks(monkeypatch, global_vcc, sems_device=None):
     repo.device_exists = AsyncMock(return_value=False)
     repo.create_device = AsyncMock(return_value={"device_id": "dev"})
 
+    hub = {"exists": False}
+
     async def _put(url, responses, _json=None, headers=None):
+        hub["exists"] = True
         responses[url] = MagicMock(status_code=201)
 
     async def _get(url, responses, headers=None):
         responses[url] = MagicMock(
-            status_code=200, json=lambda: {"authentication": {"symmetricKey": {"primaryKey": "k"}}}
+            status_code=200 if hub["exists"] else 404,
+            json=lambda: {"authentication": {"symmetricKey": {"primaryKey": "k"}}},
         )
 
     sems = {}

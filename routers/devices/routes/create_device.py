@@ -109,39 +109,49 @@ async def create_device(
         url = f"https://{IOT_HUB_NAME}/devices/{encoded_device}?api-version={IOT_HUB_API_VERSION}"
         headers = get_iothub_auth_headers()
 
-        body_req = {
-            "deviceId": device_id,
-            "authentication": {
-                "type": "sas",
-                "symmetricKey": {"primaryKey": None, "secondaryKey": None}
-            },
-            "capabilities": {
-                "iotEdge": True
-            }
-        }
+        # A hub device that exists before this call is not created again, keeps its
+        # current deployment and is never deleted by the rollback below.
         responses = {}
-        await asyncio.gather(put_async(url, responses, _json=body_req, headers=headers))
+        await asyncio.gather(get_async(url, responses, headers=headers))
         resp = responses[url]
-
-        if resp.status_code not in [200, 201, 409]:
+        if resp.status_code not in [200, 404]:
             raise IoTBackendAPIError(resp.text, resp.status_code)
-        created_in_iothub = True
+        iothub_device = resp.json() if resp.status_code == 200 else None
 
-        # An already existing hub device (409) keeps its current deployment.
-        if resp.status_code != 409:
-            await apply_base_deployment(encoded_device, headers, template_repo, base_deployment_repo)
+        if iothub_device is None:
+            body_req = {
+                "deviceId": device_id,
+                "authentication": {
+                    "type": "sas",
+                    "symmetricKey": {"primaryKey": None, "secondaryKey": None}
+                },
+                "capabilities": {
+                    "iotEdge": True
+                }
+            }
+            responses = {}
+            await asyncio.gather(put_async(url, responses, _json=body_req, headers=headers))
+            resp = responses[url]
+
+            # 409: another caller created the hub device after the lookup above.
+            if resp.status_code not in [200, 201, 409]:
+                raise IoTBackendAPIError(resp.text, resp.status_code)
+            if resp.status_code != 409:
+                created_in_iothub = True
+                await apply_base_deployment(encoded_device, headers, template_repo, base_deployment_repo)
 
         # 4. GET CONNECTION STRING FROM IoTHub (manual provisioning only)
         connection_string = None
         if not is_dps:
-            responses = {}
-            await asyncio.gather(get_async(url, responses, headers=headers))
-            resp = responses[url]
+            if iothub_device is None:
+                responses = {}
+                await asyncio.gather(get_async(url, responses, headers=headers))
+                resp = responses[url]
 
-            if resp.status_code != 200:
-                raise IoTBackendAPIError(resp.text, resp.status_code)
+                if resp.status_code != 200:
+                    raise IoTBackendAPIError(resp.text, resp.status_code)
 
-            iothub_device = resp.json()
+                iothub_device = resp.json()
             primary_key = iothub_device["authentication"]["symmetricKey"]["primaryKey"]
             connection_string = f"HostName={IOT_HUB_NAME};DeviceId={device_id};SharedAccessKey={primary_key}"
 
