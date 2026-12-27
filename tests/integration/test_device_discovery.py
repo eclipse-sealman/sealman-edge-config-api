@@ -3,7 +3,9 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from db.registry import repo_registry
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
@@ -277,3 +279,20 @@ class TestScan:
             await scan.run_discovery_scan(db_session)
         assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1002"]
         create.assert_not_awaited()
+
+
+async def test_scan_is_skipped_while_another_process_holds_the_lock(postgres_container, monkeypatch):
+    engine = create_async_engine(postgres_container, poolclass=NullPool)
+    run = AsyncMock()
+    monkeypatch.setattr(scan, "AsyncSessionLocal", async_sessionmaker(bind=engine, expire_on_commit=False))
+    monkeypatch.setattr(scan, "run_discovery_scan", run)
+    try:
+        async with engine.connect() as other_process:
+            await other_process.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended(scan.DISCOVERY_LOCK_KEY, 0))))
+            await scan.run_device_discovery()
+            run.assert_not_awaited()
+        await scan.run_device_discovery()
+        run.assert_awaited_once()
+    finally:
+        await engine.dispose()

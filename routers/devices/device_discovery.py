@@ -2,6 +2,7 @@
 import logging
 
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +13,7 @@ from db.repos.device import DeviceRepository
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
 from db.repos.device_template import DeviceTemplateRepository
 from db.repos.platform_functions import PlatformFunctionsRepository
-from db.session import get_repository
+from db.session import AsyncSessionLocal, get_repository
 from exceptions import APIError, IoTBackendAPIError, SEMSError
 from helper import get_iothub_auth_headers
 from routers.devices.routes.create_device import create_device
@@ -22,6 +23,7 @@ from smart_ems import SmartEMS
 logger = logging.getLogger("EdgeConfigAPI")
 
 ERROR_TEXT_MAX_LENGTH = 1000
+DISCOVERY_LOCK_KEY = "device-discovery-scan"
 
 
 def build_hub_query(settings: DeviceDiscoverySettings) -> str:
@@ -142,3 +144,16 @@ async def run_discovery_scan(session: AsyncSession) -> int:
             logger.info(f"Device discovery registered device {device_id}")
             registered += 1
     return registered
+
+
+async def run_device_discovery() -> None:
+    """Runs one scan, or none if another API process runs one now."""
+    # The open transaction of this session holds the lock. No repository uses the session, so no commit releases it.
+    async with AsyncSessionLocal() as lock_session:
+        locked = await lock_session.scalar(
+            select(func.pg_try_advisory_xact_lock(func.hashtextextended(DISCOVERY_LOCK_KEY, 0))))
+        if not locked:
+            logger.info("Device discovery scan skipped: another process runs it")
+            return
+        async with AsyncSessionLocal() as session:
+            await run_discovery_scan(session)
