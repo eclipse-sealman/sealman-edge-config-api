@@ -101,12 +101,13 @@ class TestRoutes:
         {"tag_filter_value": "o'brien"},
         {"tag_filter_value": None},
         {"tag_filter_name": None},
-        {"metadata_map": [{"field": "city"}]},
+        {"metadata_map": VALID["metadata_map"] + [{"field": "extra"}]},
         {"metadata_map": [{"tag": "city"}]},
         {"metadata_map": VALID["metadata_map"][:3]},
         {"metadata_map": VALID["metadata_map"] + [{"field": "city", "default": "x"}]},
         {"device_type_id": "no-such-type"},
         {"attempt_limit": 0},
+        {"attempt_limit": 101},
     ])
     async def test_invalid_settings_are_rejected_and_not_saved(self, client, change):
         assert (await client.put(URL, json={**VALID, **change})).status_code == 400

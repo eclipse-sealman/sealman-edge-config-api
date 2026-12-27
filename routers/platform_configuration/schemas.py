@@ -139,7 +139,7 @@ class DeviceDiscovery(BaseModel):
     tag_filter_value: Optional[str] = None
     metadata_map: List[DeviceDiscoveryMetadataEntry] = []
     device_type_id: str = "default"
-    attempt_limit: int = Field(5, ge=1)
+    attempt_limit: int = Field(5, ge=1, le=100)
 
     @field_validator("tag_filter_value")
     @classmethod
