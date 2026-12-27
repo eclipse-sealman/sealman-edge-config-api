@@ -58,6 +58,7 @@ async def create_device(
     base_deployment_repo: BaseDeploymentRepository,
     *,
     refresh_cache: bool = True,
+    require_hub_device: bool = False,
 ):
     encoded_device = encode_iothub_id(device_id)
     auth_type = body.get("authType")
@@ -119,6 +120,8 @@ async def create_device(
         if resp.status_code not in [200, 404]:
             raise IoTBackendAPIError(resp.text, resp.status_code)
         iothub_device = resp.json() if resp.status_code == 200 else None
+        if require_hub_device and iothub_device is None:
+            raise IoTBackendAPIError(f"Hub device {device_id} not found", 404)
 
         # The connection string needs the SAS key of an existing hub device.
         if iothub_device is not None and not is_dps:

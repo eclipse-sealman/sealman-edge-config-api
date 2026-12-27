@@ -186,7 +186,7 @@ class TestScan:
         _, create = _fakes(monkeypatch, {"1001": {}, "1002": {"city": "Lyon"}})
         assert await scan.run_discovery_scan(db_session) == 1
         assert create.await_args.args[:2] == ("1002", {"authType": "sas", "meta": {"city": "Lyon"}, "type_id": "default"})
-        assert create.await_args.kwargs == {"refresh_cache": False}
+        assert create.await_args.kwargs == {"refresh_cache": False, "require_hub_device": True}
         assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == []
 
     async def test_scan_registers_at_most_the_batch_size(self, db_session, monkeypatch):
@@ -220,6 +220,8 @@ class TestScan:
         assert await scan.run_discovery_scan(db_session) == 1
         [row] = await _repo(db_session).list_failed()
         assert (row.device_id, row.failed_step, row.error_code) == ("1002", "database", None)
+        assert "division by zero" in row.error_text
+        assert "SELECT" not in row.error_text
 
     async def test_a_device_at_the_attempt_limit_waits_for_a_retry(self, db_session, monkeypatch):
         await _enable(db_session, attempt_limit=1)
@@ -234,11 +236,22 @@ class TestScan:
     async def test_a_connection_error_stops_the_scan_and_counts_no_attempt(self, db_session, monkeypatch):
         await _enable(db_session)
         _, create = _fakes(monkeypatch, {"1002": {}, "1003": {}}, AsyncMock(side_effect=httpx.ConnectError("no route")))
-        with pytest.raises(httpx.TransportError):
+        with pytest.raises(httpx.ConnectError):
             await scan.run_discovery_scan(db_session)
         assert create.await_count == 1
         assert await _repo(db_session).list_failed() == []
         assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1002", "1003"]
+
+    async def test_a_read_timeout_counts_as_an_attempt_and_the_scan_continues(self, db_session, monkeypatch):
+        async def create(device_id, *args, **kwargs):
+            if device_id == "1002":
+                raise httpx.ReadTimeout("")
+
+        await _enable(db_session)
+        _fakes(monkeypatch, {"1002": {}, "1003": {}}, AsyncMock(side_effect=create))
+        assert await scan.run_discovery_scan(db_session) == 1
+        [row] = await _repo(db_session).list_failed()
+        assert (row.device_id, row.attempts, row.failed_step, row.error_text) == ("1002", 1, "unknown", "ReadTimeout: ")
 
     async def test_a_device_that_fails_the_required_field_check_is_recorded_and_leaves_no_row(self, db_session, monkeypatch):
         # The real create_device runs on the scan session. The `default` type requires fields that the empty map does not give.

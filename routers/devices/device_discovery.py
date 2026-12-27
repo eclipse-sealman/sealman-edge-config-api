@@ -85,7 +85,8 @@ def classify_failure(error: Exception) -> tuple[str, int | None, str]:
     if isinstance(error, APIError):
         return "check", error.status_code, error_text
     if isinstance(error, SQLAlchemyError):
-        return "database", None, error_text
+        # The driver error, because the text of the SQLAlchemy error includes the SQL and its parameters.
+        return "database", None, str(getattr(error, "orig", None) or error)[:ERROR_TEXT_MAX_LENGTH]
     return "unknown", None, f"{type(error).__name__}: {error}"[:ERROR_TEXT_MAX_LENGTH]
 
 
@@ -123,13 +124,11 @@ async def run_discovery_scan(session: AsyncSession) -> int:
         }
         try:
             await create_device(
-                device_id, body, device_repo, template_repo, functions_repo, base_deployment_repo, refresh_cache=False
+                device_id, body, device_repo, template_repo, functions_repo, base_deployment_repo,
+                refresh_cache=False, require_hub_device=True,
             )
-            await discovery.mark_registered(device_id)
-            logger.info(f"Device discovery registered device {device_id}")
-            registered += 1
-        except httpx.TransportError:
-            # No answer from the hub or SEMS is not the fault of the device: stop the scan, count no attempt.
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # No connection to the hub or SEMS is not the fault of the device: stop the scan, count no attempt.
             await session.rollback()
             raise
         except Exception as error:
@@ -138,4 +137,8 @@ async def run_discovery_scan(session: AsyncSession) -> int:
             failed_step, error_code, error_text = classify_failure(error)
             await discovery.mark_failed(device_id, failed_step, error_code, error_text)
             logger.warning(f"Device discovery failed to register device {device_id} ({failed_step}): {error_text}")
+        else:
+            await discovery.mark_registered(device_id)
+            logger.info(f"Device discovery registered device {device_id}")
+            registered += 1
     return registered

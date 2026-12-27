@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from exceptions import APIError
+from exceptions import APIError, IoTBackendAPIError
 from routers.devices.routes import create_device as module
 from smart_ems import SmartEMS
 
@@ -159,3 +159,13 @@ async def test_database_row_is_removed_when_the_registration_is_cancelled(monkey
 
     repo.delete_device.assert_awaited_once_with("dev")
     assert "DELETE" not in hub.calls
+
+
+async def test_missing_hub_device_is_not_created_when_the_caller_requires_it(monkeypatch):
+    hub = FakeHub(exists=False)
+    repo, template_repo, functions_repo, _ = _mocks(monkeypatch, hub)
+    with pytest.raises(IoTBackendAPIError) as exc:
+        await module.create_device("dev", {}, repo, template_repo, functions_repo, MagicMock(), require_hub_device=True)
+    assert exc.value.status_code == 404
+    assert hub.calls == ["GET"]
+    repo.delete_device.assert_awaited_once_with("dev")
