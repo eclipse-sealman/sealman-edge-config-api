@@ -81,7 +81,7 @@ class SqlAlchemyDeviceDiscoveryRepository(DeviceDiscoveryRepository):
         result = await self._session.scalars(
             select(DiscoveredDevice.device_id)
             .where(DiscoveredDevice.attempts < attempt_limit)
-            .order_by(DiscoveredDevice.first_seen, DiscoveredDevice.device_id)
+            .order_by(DiscoveredDevice.attempts, DiscoveredDevice.first_seen, DiscoveredDevice.device_id)
             .limit(limit)
         )
         return list(result)

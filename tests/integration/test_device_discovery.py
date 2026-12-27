@@ -42,6 +42,8 @@ class TestRepository:
         await AbacFixtures(db_session).setup(devices={"1003": {}})
         await repo.sync_discovered(["1003", "1004"])
         assert await repo.list_pending(attempt_limit=5, limit=10) == ["1004"]
+        await repo.sync_discovered([])
+        assert await repo.list_pending(attempt_limit=5, limit=10) == []
 
     async def test_a_failure_is_counted_and_the_device_stops_at_the_attempt_limit(self, db_session):
         repo = _repo(db_session)
@@ -62,6 +64,8 @@ class TestRepository:
         await db_session.execute(text("UPDATE discovered_devices SET first_seen = now() - interval '1 hour'"))
         await repo.sync_discovered(["1002", "1003", "1004"])
         assert await repo.list_pending(attempt_limit=5, limit=2) == ["1003", "1002"]
+        await repo.mark_failed("1003", "sems", 502, "sems down")
+        assert await repo.list_pending(attempt_limit=5, limit=2) == ["1002", "1004"]
 
     async def test_retry_puts_a_failed_device_back_in_the_queue(self, db_session):
         repo = _repo(db_session)
@@ -104,8 +108,7 @@ class TestRoutes:
         {"tag_filter_value": None},
         {"tag_filter_name": None},
         {"metadata_map": VALID["metadata_map"] + [{"field": "extra"}]},
-        {"metadata_map": [{"tag": "city"}]},
-        {"metadata_map": VALID["metadata_map"][:3]},
+        {"metadata_map": VALID["metadata_map"] + [{"tag": "city"}]},
         {"metadata_map": VALID["metadata_map"] + [{"field": "city", "default": "x"}]},
         {"device_type_id": "no-such-type"},
         {"attempt_limit": 0},

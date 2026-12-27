@@ -2,7 +2,7 @@ from dataclasses import asdict
 
 from typing import List
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends
 from routers.base_api_router import BaseAPIRouter
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
 from db.repos.device_template import DeviceTemplateRepository
@@ -297,5 +297,5 @@ async def retry_discovered_device(
     _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
 ):
     if not await repo.retry(device_id):
-        raise HTTPException(status_code=404, detail=f"Discovered device '{device_id}' not found")
+        raise APIError(f"Discovered device '{device_id}' not found", 404)
     return {"status": "queued"}

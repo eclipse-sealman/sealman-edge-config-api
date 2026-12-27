@@ -43,7 +43,7 @@ class DeviceDiscoveryRepository(ABC):
 
     @abstractmethod
     async def list_pending(self, attempt_limit: int, limit: int) -> List[str]:
-        """Ids of the devices below the attempt limit, oldest first."""
+        """Ids of the devices below the attempt limit, fewest failed attempts first, then oldest."""
         ...
 
     @abstractmethod

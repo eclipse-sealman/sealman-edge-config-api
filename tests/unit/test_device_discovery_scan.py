@@ -29,6 +29,9 @@ def test_hub_query_selects_edge_devices_and_adds_the_tag_filter():
     assert module.build_hub_query(DeviceDiscoverySettings()) == QUERY
     filtered = DeviceDiscoverySettings(tag_filter_name="site", tag_filter_value="plant-1")
     assert module.build_hub_query(filtered) == QUERY + " AND tags.site = 'plant-1'"
+    # An empty value must not remove the filter and select the whole hub.
+    empty = DeviceDiscoverySettings(tag_filter_name="site", tag_filter_value="")
+    assert module.build_hub_query(empty) == QUERY + " AND tags.site = ''"
 
 
 async def test_hub_query_reads_every_page(monkeypatch):

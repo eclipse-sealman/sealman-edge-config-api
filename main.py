@@ -173,7 +173,7 @@ async def lifespan(_: FastAPI):
             create_periodic_task(
                 func=run_device_discovery,
                 interval=DEVICE_DISCOVERY_INTERVAL,
-                initial_delay=60,  # the SEMS login finishes first, so a restart does not use up attempts
+                initial_delay=60,  # the first scan waits for the SEMS login; before the login a scan is skipped
             )
         )
     )
