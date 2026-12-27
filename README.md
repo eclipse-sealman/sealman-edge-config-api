@@ -310,3 +310,4 @@ stripping) to the API; a dedicated mounted application, with its own authenticat
 | Authorization (actions, teams, scopes, extension keys) | [doc/authorization.md](doc/authorization.md) |
 | Database setup & migrations | [doc/database.md](doc/database.md) |
 | Running tests & coverage | [doc/testing.md](doc/testing.md) |
+| Device discovery (IoT Hub scan, settings, failure list) | [doc/device_discovery.md](doc/device_discovery.md) |
