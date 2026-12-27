@@ -1,9 +1,16 @@
 """Device discovery: repository, platform routes, scan and lock."""
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
 from sqlalchemy import text
 
 from db.registry import repo_registry
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
+from db.repos.platform_functions import PlatformFunctionSettings, PlatformFunctionsRepository
+from exceptions import IoTBackendAPIError, SEMSError
+from routers.devices import device_discovery as scan
+from smart_ems import SmartEMS
 from tests.integration.test_abac_authorization import AbacFixtures
 
 
@@ -142,3 +149,117 @@ class TestPermissions:
         )
         assert (await client.get(URL)).status_code == 200
         assert (await client.request(method, path, json=VALID)).status_code == 403
+
+
+def _fakes(monkeypatch, hub, create=None):
+    query, create = AsyncMock(return_value=hub), create or AsyncMock()
+    monkeypatch.setattr(scan, "query_hub_edge_devices", query)
+    monkeypatch.setattr(scan, "create_device", create)
+    monkeypatch.setattr(scan, "missing_required_variables", lambda *a, **k: [])
+    monkeypatch.setattr(SmartEMS, "init_done", classmethod(lambda cls: True))
+    return query, create
+
+
+async def _enable(session, **settings):
+    await _repo(session).save_settings(DeviceDiscoverySettings(enabled=True, **settings))
+
+
+class TestScan:
+    @pytest.mark.parametrize("blocker", ["switch off", "azure iot edge off", "platform not configured", "no sems login"])
+    async def test_scan_does_nothing_when_it_is_off_or_the_platform_is_not_ready(self, db_session, monkeypatch, blocker):
+        await _repo(db_session).save_settings(DeviceDiscoverySettings(enabled=blocker != "switch off"))
+        functions = repo_registry.get(PlatformFunctionsRepository)(db_session)
+        await functions.save_functions(PlatformFunctionSettings(azure_iot_edge_enabled=blocker != "azure iot edge off"))
+        query, create = _fakes(monkeypatch, {"1002": {}})
+        if blocker == "platform not configured":
+            monkeypatch.setattr(scan, "missing_required_variables", lambda *a, **k: ["sems_url"])
+        if blocker == "no sems login":
+            monkeypatch.setattr(SmartEMS, "init_done", classmethod(lambda cls: False))
+        assert await scan.run_discovery_scan(db_session) == 0
+        query.assert_not_awaited()
+        create.assert_not_awaited()
+
+    async def test_scan_registers_a_new_hub_device_with_metadata_from_its_tags(self, db_session, monkeypatch):
+        await _enable(db_session, metadata_map=[{"field": "city", "tag": "city", "default": None}])
+        await AbacFixtures(db_session).setup(devices={"1001": {}})
+        _, create = _fakes(monkeypatch, {"1001": {}, "1002": {"city": "Lyon"}})
+        assert await scan.run_discovery_scan(db_session) == 1
+        assert create.await_args.args[:2] == ("1002", {"authType": "sas", "meta": {"city": "Lyon"}, "type_id": "default"})
+        assert create.await_args.kwargs == {"refresh_cache": False}
+        assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == []
+
+    async def test_scan_registers_at_most_the_batch_size(self, db_session, monkeypatch):
+        monkeypatch.setattr(scan, "DEVICE_DISCOVERY_BATCH_SIZE", 2)
+        await _enable(db_session)
+        _, create = _fakes(monkeypatch, {"1002": {}, "1003": {}, "1004": {}})
+        assert await scan.run_discovery_scan(db_session) == 2
+        assert [call.args[0] for call in create.await_args_list] == ["1002", "1003"]
+        assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1004"]
+
+    async def test_a_failed_registration_is_recorded_and_the_scan_continues(self, db_session, monkeypatch):
+        async def create(device_id, *args, **kwargs):
+            if device_id == "1002":
+                raise SEMSError("sems down", 502)
+
+        await _enable(db_session)
+        _fakes(monkeypatch, {"1002": {}, "1003": {}}, AsyncMock(side_effect=create))
+        assert await scan.run_discovery_scan(db_session) == 1
+        [row] = await _repo(db_session).list_failed()
+        assert (row.device_id, row.attempts, row.failed_step, row.error_code, row.error_text) == (
+            "1002", 1, "sems", 502, "sems down")
+        assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1002"]
+
+    async def test_database_failure_is_recorded_and_the_session_stays_usable(self, db_session, monkeypatch):
+        async def create(device_id, *args, **kwargs):
+            if device_id == "1002":
+                await db_session.execute(text("SELECT 1 / 0"))  # PostgreSQL aborts the transaction
+
+        await _enable(db_session)
+        _fakes(monkeypatch, {"1002": {}, "1003": {}}, AsyncMock(side_effect=create))
+        assert await scan.run_discovery_scan(db_session) == 1
+        [row] = await _repo(db_session).list_failed()
+        assert (row.device_id, row.failed_step, row.error_code) == ("1002", "database", None)
+
+    async def test_a_device_at_the_attempt_limit_waits_for_a_retry(self, db_session, monkeypatch):
+        await _enable(db_session, attempt_limit=1)
+        _, create = _fakes(monkeypatch, {"1002": {}}, AsyncMock(side_effect=RuntimeError("boom")))
+        await scan.run_discovery_scan(db_session)
+        await scan.run_discovery_scan(db_session)
+        assert create.await_count == 1
+        assert await _repo(db_session).retry("1002") is True
+        await scan.run_discovery_scan(db_session)
+        assert create.await_count == 2
+
+    async def test_a_connection_error_stops_the_scan_and_counts_no_attempt(self, db_session, monkeypatch):
+        await _enable(db_session)
+        _, create = _fakes(monkeypatch, {"1002": {}, "1003": {}}, AsyncMock(side_effect=httpx.ConnectError("no route")))
+        with pytest.raises(httpx.TransportError):
+            await scan.run_discovery_scan(db_session)
+        assert create.await_count == 1
+        assert await _repo(db_session).list_failed() == []
+        assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1002", "1003"]
+
+    async def test_a_device_that_fails_the_required_field_check_is_recorded_and_leaves_no_row(self, db_session, monkeypatch):
+        # The real create_device runs on the scan session. The `default` type requires fields that the empty map does not give.
+        import routers.devices.routes.create_device as create_module
+
+        await _enable(db_session)
+        monkeypatch.setattr(scan, "query_hub_edge_devices", AsyncMock(return_value={"1002": {}}))
+        monkeypatch.setattr(scan, "missing_required_variables", lambda *a, **k: [])
+        monkeypatch.setattr(create_module, "missing_required_variables", lambda *a, **k: [])
+        monkeypatch.setattr(SmartEMS, "init_done", classmethod(lambda cls: True))
+        monkeypatch.setattr(SmartEMS, "get_device_by_serial", AsyncMock(return_value=None))
+        assert await scan.run_discovery_scan(db_session) == 0
+        [row] = await _repo(db_session).list_failed()
+        assert (row.device_id, row.attempts, row.failed_step, row.error_code) == ("1002", 1, "check", 422)
+        assert (await db_session.execute(text("SELECT count(*) FROM devices WHERE device_id = '1002'"))).scalar() == 0
+
+    async def test_hub_query_failure_changes_nothing(self, db_session, monkeypatch):
+        await _enable(db_session)
+        await _repo(db_session).sync_discovered(["1002"])
+        query, create = _fakes(monkeypatch, {})
+        query.side_effect = IoTBackendAPIError("hub", 503)
+        with pytest.raises(IoTBackendAPIError):
+            await scan.run_discovery_scan(db_session)
+        assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == ["1002"]
+        create.assert_not_awaited()

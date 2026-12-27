@@ -44,6 +44,9 @@ DEVICE_CACHE_INTERVAL = int(
 )  # in seconds, default 1 minute
 # how often the background job checks if devices have applied their activated configuration
 DEVICE_CONFIG_RECONCILE_INTERVAL = int(os.getenv("DEVICE_CONFIG_RECONCILE_INTERVAL", "60"))  # in seconds
+# how often the device discovery scan runs, and how many devices one scan registers at most
+DEVICE_DISCOVERY_INTERVAL = int(os.getenv("DEVICE_DISCOVERY_INTERVAL", "300"))  # in seconds
+DEVICE_DISCOVERY_BATCH_SIZE = int(os.getenv("DEVICE_DISCOVERY_BATCH_SIZE", "10"))
 
 # Authentication Provider Configuration
 _auth_provider = os.getenv("AUTHENTICATION_PROVIDER", "keycloak").lower()
