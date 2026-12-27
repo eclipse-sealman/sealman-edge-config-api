@@ -1,10 +1,15 @@
 from dataclasses import asdict
 
-from fastapi import Depends
+from typing import List
+
+from fastapi import Depends, HTTPException
 from routers.base_api_router import BaseAPIRouter
+from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
 from db.repos.device_template import DeviceTemplateRepository
+from db.repos.device_type import DeviceTypeRepository
 from db.repos.platform_functions import PlatformFunctionSettings, PlatformFunctionsRepository
 from db.session import get_repository
+from exceptions import APIError
 from smart_ems import SmartEMS
 
 from .schemas import (
@@ -21,6 +26,8 @@ from .schemas import (
     DeviceCreationReadiness,
     BaseDeploymentUpdate,
     BaseDeploymentResponse,
+    DeviceDiscovery,
+    FailedDiscoveredDevice,
 )
 
 from .service import (
@@ -236,3 +243,59 @@ async def update_platform_functions(
             value="true" if new_settings.azure_iot_edge_enabled else "false",
         )
     return asdict(await repo.save_functions(new_settings))
+
+
+# ==================== DEVICE DISCOVERY ====================
+
+@platform_config.get("/device-discovery", response_model=DeviceDiscovery, response_model_exclude_none=False)
+async def get_device_discovery(
+    repo: DeviceDiscoveryRepository = Depends(get_repository(DeviceDiscoveryRepository)),
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_READ, device_path=None)),
+):
+    return asdict(await repo.get_settings())
+
+
+@platform_config.put("/device-discovery", response_model=DeviceDiscovery, response_model_exclude_none=False)
+async def update_device_discovery(
+    request: DeviceDiscovery,
+    repo: DeviceDiscoveryRepository = Depends(get_repository(DeviceDiscoveryRepository)),
+    device_type_repo: DeviceTypeRepository = Depends(get_repository(DeviceTypeRepository)),
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
+):
+    device_type = await device_type_repo.get_device_type(request.device_type_id)
+    if device_type is None:
+        raise APIError(f"DeviceType '{request.device_type_id}' not found", 400)
+    if request.enabled:
+        mapped = {entry.field for entry in request.metadata_map}
+        missing = sorted(
+            key for key, definition in device_type["fields"].items()
+            if definition.get("required") and definition.get("default") is None and key not in mapped
+        )
+        if missing:
+            raise APIError(
+                f"Device discovery needs a metadata map entry for the required fields: {', '.join(missing)}", 400
+            )
+    return asdict(await repo.save_settings(DeviceDiscoverySettings(**request.model_dump())))
+
+
+@platform_config.get(
+    "/device-discovery/failed-devices",
+    response_model=List[FailedDiscoveredDevice],
+    response_model_exclude_none=False,
+)
+async def get_failed_discovered_devices(
+    repo: DeviceDiscoveryRepository = Depends(get_repository(DeviceDiscoveryRepository)),
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_READ, device_path=None)),
+):
+    return [asdict(device) for device in await repo.list_failed()]
+
+
+@platform_config.post("/device-discovery/failed-devices/{device_id}/retry", response_model_exclude_none=False)
+async def retry_discovered_device(
+    device_id: str,
+    repo: DeviceDiscoveryRepository = Depends(get_repository(DeviceDiscoveryRepository)),
+    _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
+):
+    if not await repo.retry(device_id):
+        raise HTTPException(status_code=404, detail=f"Discovered device '{device_id}' not found")
+    return {"status": "queued"}
