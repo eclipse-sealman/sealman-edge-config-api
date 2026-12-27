@@ -1,14 +1,17 @@
 """A hub device that exists before create_device is never created again, redeployed or deleted by it."""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from exceptions import APIError
 from routers.devices.routes import create_device as module
 from smart_ems import SmartEMS
 
 
 class FakeHub:
-    def __init__(self, exists, appears_before_put=False):
+    def __init__(self, exists, appears_before_put=False, auth_type="sas"):
+        self.auth_type = auth_type
         self.exists = exists
         self.appears_before_put = appears_before_put
         self.calls = []
@@ -17,7 +20,8 @@ class FakeHub:
         self.calls.append("GET")
         if self.exists:
             responses[url] = MagicMock(
-                status_code=200, json=lambda: {"authentication": {"symmetricKey": {"primaryKey": "k"}}}
+                status_code=200,
+                json=lambda: {"authentication": {"type": self.auth_type, "symmetricKey": {"primaryKey": "k"}}},
             )
         else:
             responses[url] = MagicMock(status_code=404, text="not found")
@@ -107,3 +111,51 @@ async def test_existing_hub_device_is_not_created_again_and_keeps_its_deployment
 
     assert "PUT" not in hub.calls
     base_deployment.assert_not_awaited()
+
+
+async def test_cache_refresh_is_skipped_only_on_request(monkeypatch):
+    repo, template_repo, functions_repo, _ = _mocks(monkeypatch, FakeHub(exists=True))
+
+    await module.create_device("dev", {}, repo, template_repo, functions_repo, MagicMock(), refresh_cache=False)
+    module.populate_cache_from_iot_hub_query.assert_not_awaited()
+
+    await _create(repo, template_repo, functions_repo)
+    module.populate_cache_from_iot_hub_query.assert_awaited_once_with(repo)
+
+
+async def test_existing_hub_device_without_sas_key_is_rejected_before_sems_is_changed(monkeypatch):
+    hub = FakeHub(exists=True, auth_type="selfSigned")
+    repo, template_repo, functions_repo, _ = _mocks(monkeypatch, hub)
+
+    with pytest.raises(APIError) as exc:
+        await _create(repo, template_repo, functions_repo)
+
+    assert exc.value.status_code == 400
+    assert str(exc.value) == "Hub device dev has no SAS key; authentication type selfSigned is not supported"
+    SmartEMS.get_platform_template.assert_not_awaited()
+    SmartEMS.create_device.assert_not_awaited()
+    assert "DELETE" not in hub.calls
+    repo.delete_device.assert_awaited_once_with("dev")
+
+
+async def test_tpm_device_does_not_need_a_sas_key_on_the_hub(monkeypatch):
+    hub = FakeHub(exists=True, auth_type="selfSigned")
+    repo, template_repo, functions_repo, _ = _mocks(monkeypatch, hub)
+    monkeypatch.setattr(module, "tpm_available", lambda *a, **k: True)
+
+    body = {"authType": "tpm", "registrationId": "reg-1"}
+    await module.create_device("dev", body, repo, template_repo, functions_repo, MagicMock())
+
+    SmartEMS.create_device.assert_awaited_once()
+
+
+async def test_database_row_is_removed_when_the_registration_is_cancelled(monkeypatch):
+    hub = FakeHub(exists=True)
+    repo, template_repo, functions_repo, _ = _mocks(monkeypatch, hub)
+    monkeypatch.setattr(SmartEMS, "get_platform_template", AsyncMock(side_effect=asyncio.CancelledError()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await _create(repo, template_repo, functions_repo)
+
+    repo.delete_device.assert_awaited_once_with("dev")
+    assert "DELETE" not in hub.calls
