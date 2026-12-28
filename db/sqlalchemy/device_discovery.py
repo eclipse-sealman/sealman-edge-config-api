@@ -27,7 +27,6 @@ class SqlAlchemyDeviceDiscoveryRepository(DeviceDiscoveryRepository):
             enabled=row.enabled,
             tag_filter_name=row.tag_filter_name,
             tag_filter_value=row.tag_filter_value,
-            metadata_map=row.metadata_map,
             device_type_id=row.device_type_id,
             attempt_limit=row.attempt_limit,
         )
@@ -38,7 +37,6 @@ class SqlAlchemyDeviceDiscoveryRepository(DeviceDiscoveryRepository):
             enabled=settings.enabled,
             tag_filter_name=settings.tag_filter_name,
             tag_filter_value=settings.tag_filter_value,
-            metadata_map=settings.metadata_map,
             device_type_id=settings.device_type_id,
             attempt_limit=settings.attempt_limit,
         )
@@ -48,7 +46,6 @@ class SqlAlchemyDeviceDiscoveryRepository(DeviceDiscoveryRepository):
                 "enabled": stmt.excluded.enabled,
                 "tag_filter_name": stmt.excluded.tag_filter_name,
                 "tag_filter_value": stmt.excluded.tag_filter_value,
-                "metadata_map": stmt.excluded.metadata_map,
                 "device_type_id": stmt.excluded.device_type_id,
                 "attempt_limit": stmt.excluded.attempt_limit,
             },

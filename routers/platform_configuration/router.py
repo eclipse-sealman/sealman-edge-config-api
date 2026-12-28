@@ -262,19 +262,8 @@ async def update_device_discovery(
     device_type_repo: DeviceTypeRepository = Depends(get_repository(DeviceTypeRepository)),
     _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
 ):
-    device_type = await device_type_repo.get_device_type(request.device_type_id)
-    if device_type is None:
+    if await device_type_repo.get_device_type(request.device_type_id) is None:
         raise APIError(f"DeviceType '{request.device_type_id}' not found", 400)
-    if request.enabled:
-        mapped = {entry.field for entry in request.metadata_map}
-        missing = sorted(
-            key for key, definition in device_type["fields"].items()
-            if definition.get("required") and definition.get("default") is None and key not in mapped
-        )
-        if missing:
-            raise APIError(
-                f"Device discovery needs a metadata map entry for the required fields: {', '.join(missing)}", 400
-            )
     return asdict(await repo.save_settings(DeviceDiscoverySettings(**request.model_dump())))
 
 

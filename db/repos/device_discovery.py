@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 
 @dataclass
@@ -9,7 +9,6 @@ class DeviceDiscoverySettings:
     enabled: bool = False
     tag_filter_name: Optional[str] = None
     tag_filter_value: Optional[str] = None
-    metadata_map: List[Dict[str, Any]] = field(default_factory=list)  # {"field", "tag", "default"}
     device_type_id: str = "default"
     attempt_limit: int = 5
 

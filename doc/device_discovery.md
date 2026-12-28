@@ -13,6 +13,7 @@ It is off by default.
   time are then possible, but they do not create duplicate devices.
 - The scan reads the IoT Edge devices of the hub. A tag filter can limit the result to some of them.
 - The scan registers the devices that Sealman does not have, the same way as "Add Device" with a SAS key.
+  The difference: required fields can stay empty (see [Metadata](#metadata)).
 - One scan tries a limited number of devices. The other devices wait for the next scans.
 - A scan tries the devices with the fewest failed attempts first, then the oldest. So a device that fails does
   not block new devices.
@@ -31,6 +32,7 @@ The scan does nothing when one of these is true:
 - Azure IoT Edge is off in the platform functions.
 - Required device settings of the platform are missing.
 - Sealman has no SEMS login.
+- The device type of the settings does not exist.
 
 A hub device id must be a serial number that SEMS accepts (see `DEVICE_SERIAL_NUMBER_PATTERN` in
 [constants.py](../constants.py)). Other ids fail with the step `check`. Use the tag filter to keep other hub
@@ -46,7 +48,6 @@ devices out.
 | `enabled` | bool | `false` | The switch. The PUT always needs this field. |
 | `tag_filter_name` | text, optional | none | Name of a top-level twin tag. Letters, digits and `_`; no digit at the start. |
 | `tag_filter_value` | text, optional | none | Compared with the tag as a string. Must not contain `'`. Name and value are set together or not at all. |
-| `metadata_map` | list of `{field, tag, default}` | empty | `field` is necessary. `tag` or `default`, or both, are necessary. One entry for each field. |
 | `device_type_id` | text | `default` | An existing device type. The new devices get this type. |
 | `attempt_limit` | int | `5` | From 1 to 100. |
 
@@ -59,12 +60,6 @@ Example body:
   "enabled": true,
   "tag_filter_name": "site",
   "tag_filter_value": "plant-1",
-  "metadata_map": [
-    {"field": "description", "tag": null, "default": "Discovered device"},
-    {"field": "countryCode", "tag": null, "default": "XX"},
-    {"field": "city", "tag": "city", "default": null},
-    {"field": "geoLocation", "tag": "geoLocation", "default": "0,0"}
-  ],
   "device_type_id": "default",
   "attempt_limit": 5
 }
@@ -83,22 +78,24 @@ limit faster.
 
 ## Metadata
 
-The metadata map fills the device metadata from the twin tags. For each entry, the value is the tag of the hub
-device. If the device does not have the tag, the value is the `default` of the entry. An entry with no value is
-left out. Only top-level tags are read.
+The scan fills the device metadata from the twin tags of the hub device. It copies a tag when the name of the tag
+is exactly the same as the key of a field of the device type. The fields of the `default` type apply to all other
+types too.
 
-The device type decides which fields are required. The `default` device type requires `description`,
-`countryCode`, `city` and `geoLocation`, and its fields apply to all other types too. The map must give each of
-these fields a tag or a default. When `enabled` is `true`, the PUT rejects the settings if a required field has
-no default in the device type and no entry in the map.
+- Only top-level tags are read.
+- A tag is not copied to a field of type `list`.
+- A tag that is null or an empty text is left out.
+- A value that the field rules do not accept, for example a wrong type or pattern, is left out.
 
-The PUT does not check the default values of the map against the field definitions. A wrong default shows in the
-failure list with the step `check`.
+There are no default values for discovery, and there is nothing to set. Defaults of the device type apply as for
+"Add Device".
+
+A required field can stay empty: the scan registers the device and a person fills the field later. Until then the
+device belongs to no scope that uses this field. "Add Device" still needs a value for each required field.
 
 **Security:** twin tags become metadata, and metadata decides scope membership. A person who can write the twin
-tags of the hub can put a device in a scope. The scan runs as the system and does not run the scope check of
-"Add Device". So a user with `platform.config.write` can place each discovered device in a scope through the
-defaults of the metadata map.
+tags of the hub can set device fields, and so put a device in a scope. The scan runs as the system and does not
+run the scope check of "Add Device".
 
 ## Failure list
 
@@ -124,7 +121,7 @@ more failed attempts:
 
 | `failed_step` | Meaning | `error_code` |
 |---|---|---|
-| `check` | A rule of Sealman rejects the device: for example the id, a required field or no SAS key. | status of the error |
+| `check` | A rule of Sealman rejects the device: for example the id or no SAS key. | status of the error |
 | `hub` | The IoT Hub gave an error, or the device is no longer on the hub. | status of the error |
 | `sems` | SEMS gave an error. A SEMS error with a body that is not JSON shows as `unknown`. | status of the error |
 | `database` | The database gave an error. | `null` |

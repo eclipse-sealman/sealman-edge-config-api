@@ -1,5 +1,5 @@
 """Device discovery: repository, platform routes, scan and lock."""
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from db.registry import repo_registry
+from db.repos.device import DeviceRepository
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
 from db.repos.platform_functions import PlatformFunctionSettings, PlatformFunctionsRepository
 from exceptions import IoTBackendAPIError, SEMSError
@@ -25,7 +26,7 @@ class TestRepository:
         repo = _repo(db_session)
         assert await repo.get_settings() == DeviceDiscoverySettings()
         await repo.save_settings(DeviceDiscoverySettings(enabled=True, tag_filter_name="site", tag_filter_value="a"))
-        saved = DeviceDiscoverySettings(metadata_map=[{"field": "city", "tag": "city", "default": None}], attempt_limit=3)
+        saved = DeviceDiscoverySettings(enabled=True, attempt_limit=3)
         assert await repo.save_settings(saved) == saved
         assert await repo.get_settings() == saved
 
@@ -78,14 +79,9 @@ class TestRepository:
 
 
 URL = "/platform/device-discovery"
-DEFAULTS = {"enabled": False, "tag_filter_name": None, "tag_filter_value": None, "metadata_map": [],
+DEFAULTS = {"enabled": False, "tag_filter_name": None, "tag_filter_value": None,
             "device_type_id": "default", "attempt_limit": 5}
-# The `default` device type requires these four fields and gives them no default.
 VALID = {"enabled": True, "tag_filter_name": "site", "tag_filter_value": "plant-1",
-         "metadata_map": [{"field": "description", "tag": None, "default": "Discovered device"},
-                          {"field": "countryCode", "tag": None, "default": "XX"},
-                          {"field": "city", "tag": "city", "default": None},
-                          {"field": "geoLocation", "tag": "geoLocation", "default": None}],
          "device_type_id": "default", "attempt_limit": 3}
 
 
@@ -94,22 +90,12 @@ class TestRoutes:
         assert (await client.put(URL, json=VALID)).json() == VALID
         assert (await client.get(URL)).json() == VALID
 
-    async def test_required_fields_are_checked_only_when_discovery_is_enabled(self, client):
-        assert (await client.put(URL, json=DEFAULTS)).status_code == 200
-        response = await client.put(URL, json={**DEFAULTS, "enabled": True})
-        assert response.status_code == 400
-        assert ("Device discovery needs a metadata map entry for the required fields: "
-                "city, countryCode, description, geoLocation") in response.json()["message"]
-
     @pytest.mark.parametrize("change", [
         {"tag_filter_name": "1site"},
         {"tag_filter_name": "site-a"},
         {"tag_filter_value": "o'brien"},
         {"tag_filter_value": None},
         {"tag_filter_name": None},
-        {"metadata_map": VALID["metadata_map"] + [{"field": "extra"}]},
-        {"metadata_map": VALID["metadata_map"] + [{"tag": "city"}]},
-        {"metadata_map": VALID["metadata_map"] + [{"field": "city", "default": "x"}]},
         {"device_type_id": "no-such-type"},
         {"attempt_limit": 0},
         {"attempt_limit": 101},
@@ -186,12 +172,13 @@ class TestScan:
         create.assert_not_awaited()
 
     async def test_scan_registers_a_new_hub_device_with_metadata_from_its_tags(self, db_session, monkeypatch):
-        await _enable(db_session, metadata_map=[{"field": "city", "tag": "city", "default": None}])
+        await _enable(db_session)
         await AbacFixtures(db_session).setup(devices={"1001": {}})
         _, create = _fakes(monkeypatch, {"1001": {}, "1002": {"city": "Lyon"}})
         assert await scan.run_discovery_scan(db_session) == 1
         assert create.await_args.args[:2] == ("1002", {"authType": "sas", "meta": {"city": "Lyon"}, "type_id": "default"})
-        assert create.await_args.kwargs == {"refresh_cache": False, "require_hub_device": True}
+        assert create.await_args.kwargs == {
+            "refresh_cache": False, "require_hub_device": True, "enforce_required_fields": False}
         assert await _repo(db_session).list_pending(attempt_limit=5, limit=10) == []
 
     async def test_scan_registers_at_most_the_batch_size(self, db_session, monkeypatch):
@@ -258,20 +245,37 @@ class TestScan:
         [row] = await _repo(db_session).list_failed()
         assert (row.device_id, row.attempts, row.failed_step, row.error_text) == ("1002", 1, "unknown", "ReadTimeout: ")
 
-    async def test_a_device_that_fails_the_required_field_check_is_recorded_and_leaves_no_row(self, db_session, monkeypatch):
-        # The real create_device runs on the scan session. The `default` type requires fields that the empty map does not give.
+    async def test_a_device_with_no_tag_for_a_required_field_is_registered_with_the_field_empty(
+        self, db_session, monkeypatch
+    ):
+        # The real create_device runs on the scan session. The `default` type requires `city` and other fields.
         import routers.devices.routes.create_device as create_module
+
+        hub_device = {"authentication": {"type": "sas", "symmetricKey": {"primaryKey": "key"}}}
+
+        async def get(url, responses, headers=None):
+            responses[url] = MagicMock(status_code=200, json=lambda: hub_device)
 
         await _enable(db_session)
         monkeypatch.setattr(scan, "query_hub_edge_devices", AsyncMock(return_value={"1002": {}}))
         monkeypatch.setattr(scan, "missing_required_variables", lambda *a, **k: [])
         monkeypatch.setattr(create_module, "missing_required_variables", lambda *a, **k: [])
+        monkeypatch.setattr(create_module, "get_async", get)
+        monkeypatch.setattr(create_module, "get_iothub_auth_headers", lambda: {})
         monkeypatch.setattr(SmartEMS, "init_done", classmethod(lambda cls: True))
         monkeypatch.setattr(SmartEMS, "get_device_by_serial", AsyncMock(return_value=None))
+        monkeypatch.setattr(SmartEMS, "get_platform_template", AsyncMock(return_value=({"id": 1}, 1)))
+        monkeypatch.setattr(SmartEMS, "create_device", AsyncMock())
+        assert await scan.run_discovery_scan(db_session) == 1
+        meta = await repo_registry.get(DeviceRepository)(db_session).get_device_meta_raw("1002")
+        assert meta is not None and "city" not in meta
+        assert await _repo(db_session).list_failed() == []
+
+    async def test_the_scan_is_skipped_when_the_device_type_does_not_exist(self, db_session, monkeypatch):
+        await _enable(db_session, device_type_id="no-such-type")
+        _fakes(monkeypatch, {"1002": {}})
         assert await scan.run_discovery_scan(db_session) == 0
-        [row] = await _repo(db_session).list_failed()
-        assert (row.device_id, row.attempts, row.failed_step, row.error_code) == ("1002", 1, "check", 422)
-        assert (await db_session.execute(text("SELECT count(*) FROM devices WHERE device_id = '1002'"))).scalar() == 0
+        assert await _repo(db_session).list_failed() == []
 
     async def test_hub_query_failure_changes_nothing(self, db_session, monkeypatch):
         await _enable(db_session)

@@ -284,12 +284,13 @@ class SqlAlchemyDeviceRepository(DeviceRepository):
         return materialize_defaults(metadata, fields)
 
     async def create_device(
-        self, device_id: str, metadata: Dict[str, Any], type_id: str = "default"
+        self, device_id: str, metadata: Dict[str, Any], type_id: str = "default",
+        enforce_required_fields: bool = True,
     ):
         metadata = await self.prepare_device_metadata(metadata or {}, type_id)
         device_type = await self._get_device_type_or_raise(type_id)
         effective_fields = await self._effective_fields_for(device_type)
-        validate_instance_data(metadata or {}, effective_fields)
+        validate_instance_data(metadata or {}, effective_fields, enforce_required=enforce_required_fields)
 
         device = Device(device_id=device_id, type_id=type_id, device_data=metadata)
         self._session.add(device)

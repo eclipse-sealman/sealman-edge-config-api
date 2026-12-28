@@ -59,6 +59,12 @@ async def test_required_default_is_materialized_before_validation(db_session):
     assert await raw(db_session, "required-default") == {"region": "EU"}
 
 
+async def test_creation_rejects_a_required_field_with_no_value(db_session):
+    await seed(db_session, {"region": field(required=True)})
+    with pytest.raises(ValidationError):
+        await _repo(DeviceRepository, db_session).create_device("required-missing", {})
+
+
 @pytest.mark.parametrize("existing_field", [False, True])
 async def test_first_default_backfills_only_missing_values(client, db_session, existing_field):
     await seed(

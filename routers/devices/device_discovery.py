@@ -12,9 +12,11 @@ from db.repos.base_deployment import BaseDeploymentRepository
 from db.repos.device import DeviceRepository
 from db.repos.device_discovery import DeviceDiscoveryRepository, DeviceDiscoverySettings
 from db.repos.device_template import DeviceTemplateRepository
+from db.repos.device_type import DeviceTypeRepository
 from db.repos.platform_functions import PlatformFunctionsRepository
 from db.session import AsyncSessionLocal, get_repository
 from exceptions import APIError, IoTBackendAPIError, SEMSError
+from field_validation import validate_value
 from helper import get_iothub_auth_headers
 from routers.devices.routes.create_device import create_device
 from routers.platform_configuration.readiness import missing_required_variables
@@ -66,14 +68,18 @@ async def query_hub_edge_devices(settings: DeviceDiscoverySettings) -> dict[str,
     return devices
 
 
-def build_metadata(metadata_map: list[dict], tags: dict) -> dict:
+def build_metadata(fields: dict, tags: dict) -> dict:
+    """Takes the tags that have the name of a field and a value that the field accepts."""
     metadata = {}
-    for entry in metadata_map:
-        value = tags.get(entry["tag"]) if entry["tag"] else None
-        if value is None:
-            value = entry["default"]
-        if value is not None:
-            metadata[entry["field"]] = value
+    for key, definition in fields.items():
+        value = tags.get(key)
+        if definition.get("type") == "list" or value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        try:
+            validate_value(key, value, definition)
+        except ValueError:
+            continue
+        metadata[key] = value
     return metadata
 
 
@@ -99,6 +105,7 @@ async def run_discovery_scan(session: AsyncSession) -> int:
     device_repo = get_repository(DeviceRepository)(session)
     template_repo = get_repository(DeviceTemplateRepository)(session)
     base_deployment_repo = get_repository(BaseDeploymentRepository)(session)
+    device_type_repo = get_repository(DeviceTypeRepository)(session)
 
     settings = await discovery.get_settings()
     functions = await functions_repo.get_functions()
@@ -114,6 +121,11 @@ async def run_discovery_scan(session: AsyncSession) -> int:
         logger.info("Device discovery skipped: no Smart-EMS login")
         return 0
 
+    device_type = await device_type_repo.get_device_type(settings.device_type_id)
+    if device_type is None:
+        logger.warning(f"Device discovery skipped: device type {settings.device_type_id} not found")
+        return 0
+
     hub = await query_hub_edge_devices(settings)
     await discovery.sync_discovered(list(hub))
 
@@ -121,13 +133,13 @@ async def run_discovery_scan(session: AsyncSession) -> int:
     for device_id in await discovery.list_pending(settings.attempt_limit, DEVICE_DISCOVERY_BATCH_SIZE):
         body = {
             "authType": "sas",
-            "meta": build_metadata(settings.metadata_map, hub[device_id]),
+            "meta": build_metadata(device_type["fields"], hub[device_id]),
             "type_id": settings.device_type_id,
         }
         try:
             await create_device(
                 device_id, body, device_repo, template_repo, functions_repo, base_deployment_repo,
-                refresh_cache=False, require_hub_device=True,
+                refresh_cache=False, require_hub_device=True, enforce_required_fields=False,
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             # No connection to the hub or SEMS is not the fault of the device: stop the scan, count no attempt.

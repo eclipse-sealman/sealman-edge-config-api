@@ -1,9 +1,10 @@
-"""Device discovery: hub query, metadata from tags and failure reason."""
+"""Device discovery: hub query, metadata from tags, field validation and failure reason."""
 from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from db.merge import validate_instance_data
 from db.repos.device_discovery import DeviceDiscoverySettings
 from exceptions import IoTBackendAPIError, SEMSError, ValidationError
 from routers.devices import device_discovery as module
@@ -52,16 +53,22 @@ async def test_hub_query_failure_is_an_error(monkeypatch):
     assert exc.value.status_code == 503
 
 
-def test_metadata_takes_the_tag_then_the_default():
-    metadata_map = [
-        {"field": "city", "tag": "city", "default": "unknown"},
-        {"field": "site", "tag": "site", "default": "none"},
-        {"field": "owner", "tag": "owner", "default": None},
-        {"field": "countryCode", "tag": None, "default": "XX"},
-    ]
-    tags = {"city": "Lyon", "nested": {"site": "plant-1"}}
-    assert module.build_metadata(metadata_map, tags) == {"city": "Lyon", "site": "none", "countryCode": "XX"}
-    assert module.build_metadata(metadata_map, {}) == {"city": "unknown", "site": "none", "countryCode": "XX"}
+def test_metadata_copies_only_valid_tags_with_the_name_of_a_field():
+    fields = {
+        "city": {"type": "string", "required": True},
+        "site": {"type": "string", "validation": {"pattern": r"plant-\d+"}},
+        "ports": {"type": "list", "item_fields": {"name": {"type": "string"}}},
+    }
+    tags = {"city": "Cluj", "City": "x", "site": "warehouse", "ports": ["a"], "other": "y"}
+    assert module.build_metadata(fields, tags) == {"city": "Cluj"}
+    assert module.build_metadata(fields, {"city": " "}) == {}
+
+
+def test_only_the_required_rule_is_skipped():
+    fields = {"city": {"type": "string", "required": True}, "count": {"type": "integer"}}
+    validate_instance_data({}, fields, enforce_required=False)
+    with pytest.raises(ValidationError):
+        validate_instance_data({"count": "one"}, fields, enforce_required=False)
 
 
 @pytest.mark.parametrize("error,reason", [

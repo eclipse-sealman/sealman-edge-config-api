@@ -59,6 +59,7 @@ async def create_device(
     *,
     refresh_cache: bool = True,
     require_hub_device: bool = False,
+    enforce_required_fields: bool = True,
 ):
     encoded_device = encode_iothub_id(device_id)
     auth_type = body.get("authType")
@@ -105,7 +106,9 @@ async def create_device(
 
     try:
         # 2. INSERT DB
-        device = await repo.create_device(device_id, metadata, type_id=type_id)
+        device = await repo.create_device(
+            device_id, metadata, type_id=type_id, enforce_required_fields=enforce_required_fields
+        )
         created_in_db = True
 
         # 3. REGISTER IN IoTHub

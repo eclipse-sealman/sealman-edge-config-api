@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Optional
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
+from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy import Boolean, CheckConstraint, Integer, SmallInteger, Text, false, func, text
 from db.base import Base
 
@@ -16,7 +16,6 @@ class DeviceDiscoveryConfig(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     tag_filter_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tag_filter_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    metadata_map: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     # No foreign key on purpose.
     device_type_id: Mapped[str] = mapped_column(Text, nullable=False, server_default="default")
     attempt_limit: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("5"))

@@ -120,24 +120,11 @@ class PlatformFunctions(BaseModel):
 
 # ---------- Device Discovery ----------
 
-class DeviceDiscoveryMetadataEntry(BaseModel):
-    field: str = Field(min_length=1)
-    tag: Optional[str] = Field(None, min_length=1)
-    default: Optional[Any] = None
-
-    @model_validator(mode="after")
-    def check_source(self):
-        if self.tag is None and self.default is None:
-            raise ValueError("A metadata map entry needs a tag or a default")
-        return self
-
-
 class DeviceDiscovery(BaseModel):
     enabled: bool
     # Both go into the IoT Hub query, hence the restrictions.
     tag_filter_name: Optional[str] = Field(None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     tag_filter_value: Optional[str] = None
-    metadata_map: List[DeviceDiscoveryMetadataEntry] = []
     device_type_id: str = "default"
     attempt_limit: int = Field(5, ge=1, le=100)
 
@@ -147,13 +134,6 @@ class DeviceDiscovery(BaseModel):
         if value is not None and "'" in value:
             raise ValueError("The tag filter value must not contain '")
         return value
-
-    @field_validator("metadata_map")
-    @classmethod
-    def check_unique_fields(cls, entries):
-        if len({entry.field for entry in entries}) != len(entries):
-            raise ValueError("Each field can have only one metadata map entry")
-        return entries
 
     @model_validator(mode="after")
     def check_tag_filter(self):

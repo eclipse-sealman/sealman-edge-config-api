@@ -26,7 +26,6 @@ def upgrade() -> None:
         sa.Column('enabled', sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column('tag_filter_name', sa.Text(), nullable=True),
         sa.Column('tag_filter_value', sa.Text(), nullable=True),
-        sa.Column('metadata_map', postgresql.JSONB(), server_default=sa.text("'[]'::jsonb"), nullable=False),
         sa.Column('device_type_id', sa.Text(), server_default='default', nullable=False),
         sa.Column('attempt_limit', sa.Integer(), server_default=sa.text('5'), nullable=False),
         sa.PrimaryKeyConstraint('id'),
