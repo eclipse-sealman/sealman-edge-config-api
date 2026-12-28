@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field
+from datetime import datetime
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Any, Dict, List, Literal, Optional
 
 
@@ -115,3 +116,37 @@ class PlatformFunctions(BaseModel):
     network_scan_enabled: bool
     azure_iot_edge_enabled: bool
     azure_dps_enabled: bool = True
+
+
+# ---------- Device Discovery ----------
+
+class DeviceDiscovery(BaseModel):
+    enabled: bool
+    # Both go into the IoT Hub query, hence the restrictions.
+    tag_filter_name: Optional[str] = Field(None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    tag_filter_value: Optional[str] = None
+    device_type_id: str = "default"
+    attempt_limit: int = Field(5, ge=1, le=100)
+
+    @field_validator("tag_filter_value")
+    @classmethod
+    def check_no_quote(cls, value):
+        if value is not None and "'" in value:
+            raise ValueError("The tag filter value must not contain '")
+        return value
+
+    @model_validator(mode="after")
+    def check_tag_filter(self):
+        if (self.tag_filter_name is None) != (self.tag_filter_value is None):
+            raise ValueError("The tag filter name and value must be set together")
+        return self
+
+
+class FailedDiscoveredDevice(BaseModel):
+    device_id: str
+    attempts: int
+    failed_step: Optional[str]
+    error_code: Optional[int]
+    error_text: Optional[str]
+    first_seen: datetime
+    last_attempt: Optional[datetime]

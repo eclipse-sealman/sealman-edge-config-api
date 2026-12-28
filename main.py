@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from constants import (
     DEVICE_CACHE_INTERVAL,
     DEVICE_CONFIG_RECONCILE_INTERVAL,
+    DEVICE_DISCOVERY_INTERVAL,
     IOT_HUB_NAME,
     CORS_ALLOWED_ORIGINS,
     VERSION,
@@ -31,6 +32,7 @@ from db.session import AsyncSessionLocal, get_repository
 from db.migration import run_migrations
 from extensions import hydrate_all_routes, setup_extensions, start_asset_session_cleanup, start_side_apps
 from periodic_task import create_periodic_task
+from routers.devices.device_discovery import run_device_discovery
 from routers.devices.routes.get_devices import populate_cache_from_iot_hub_query
 from routers.smart_ems.device_config.task_processor import process_pending_config_applies
 from routers.smart_ems.password_renewal_task_processor import (
@@ -162,6 +164,16 @@ async def lifespan(_: FastAPI):
                  func=process_pending_config_applies,
                 interval=DEVICE_CONFIG_RECONCILE_INTERVAL,
                 initial_delay=90,
+            )
+        )
+    )
+
+    background_tasks.add(
+        asyncio.create_task(
+            create_periodic_task(
+                func=run_device_discovery,
+                interval=DEVICE_DISCOVERY_INTERVAL,
+                initial_delay=60,  # the first scan waits for the SEMS login; before the login a scan is skipped
             )
         )
     )

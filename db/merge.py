@@ -96,16 +96,18 @@ def merge_type_fields(
 def validate_instance_data(
     data: Dict[str, Any],
     type_fields: Dict[str, Any],
+    enforce_required: bool = True,
 ) -> None:
     """Validate submitted endpoint_data/service_data against its type's field definitions.
 
     Raises ValidationError (422) on the first violation: missing required field,
     wrong data type, failed validation rule, or a value outside `options`.
+    With `enforce_required=False` a top-level field with no value is skipped.
     """
     for field_key, field_def in type_fields.items():
         value = data.get(field_key)
         if value is None:
-            if field_def.get("required"):
+            if enforce_required and field_def.get("required"):
                 raise ValidationError(f"'{field_key}' is required", 422)
             continue
         if field_def.get("type") == "list":

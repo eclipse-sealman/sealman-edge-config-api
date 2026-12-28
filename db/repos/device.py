@@ -86,6 +86,7 @@ class DeviceRepository(ABC):
         device_id: str,
         metadata: Dict[str, Any],
         type_id: str = "default",
+        enforce_required_fields: bool = True,
     ) -> Dict[str, Any]:
         pass
 
