@@ -262,7 +262,8 @@ async def update_device_discovery(
     device_type_repo: DeviceTypeRepository = Depends(get_repository(DeviceTypeRepository)),
     _ = Depends(ABACPermissionCheck(Platform.CONFIG_WRITE, device_path=None)),
 ):
-    if await device_type_repo.get_device_type(request.device_type_id) is None:
+    # Only when enabled: discovery must stay possible to turn off after its device type is deleted.
+    if request.enabled and await device_type_repo.get_device_type(request.device_type_id) is None:
         raise APIError(f"DeviceType '{request.device_type_id}' not found", 400)
     return asdict(await repo.save_settings(DeviceDiscoverySettings(**request.model_dump())))
 

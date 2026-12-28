@@ -51,6 +51,8 @@ devices out.
 | `device_type_id` | text | `default` | An existing device type. The new devices get this type. |
 | `attempt_limit` | int | `5` | From 1 to 100. |
 
+The PUT checks that the device type exists only when `enabled` is `true`.
+
 A field that the PUT body does not have gets its default value. Invalid settings give status 400.
 
 Example body:
@@ -92,7 +94,9 @@ There are no default values for discovery, and there is nothing to set. Defaults
 "Add Device".
 
 A required field can stay empty: the scan registers the device and a person fills the field later. Until then the
-device belongs to no scope that uses this field. "Add Device" still needs a value for each required field.
+device belongs to no scope that uses this field. The first update of the metadata of such a device must fill all
+required fields in one save; an update that leaves a required field empty gives status 422. "Add Device" still
+needs a value for each required field.
 
 **Security:** twin tags become metadata, and metadata decides scope membership. A person who can write the twin
 tags of the hub can set device fields, and so put a device in a scope. The scan runs as the system and does not

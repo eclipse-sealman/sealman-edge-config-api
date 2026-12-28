@@ -104,6 +104,10 @@ class TestRoutes:
         assert (await client.put(URL, json={**VALID, **change})).status_code == 400
         assert (await client.get(URL)).json() == DEFAULTS
 
+    async def test_discovery_can_be_turned_off_when_its_device_type_does_not_exist(self, client):
+        body = {**VALID, "enabled": False, "device_type_id": "no-such-type"}
+        assert (await client.put(URL, json=body)).status_code == 200
+
     async def test_failed_devices_lists_only_the_failed_rows(self, client, db_session):
         repo = _repo(db_session)
         await repo.sync_discovered(["1002", "1003"])
