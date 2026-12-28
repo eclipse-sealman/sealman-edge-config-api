@@ -58,8 +58,10 @@ def test_metadata_copies_only_valid_tags_with_the_name_of_a_field():
         "city": {"type": "string", "required": True},
         "site": {"type": "string", "validation": {"pattern": r"plant-\d+"}},
         "ports": {"type": "list", "item_fields": {"name": {"type": "string"}}},
+        "cert": {"type": "file"},
     }
-    tags = {"city": "Cluj", "City": "x", "site": "warehouse", "ports": ["a"], "other": "y"}
+    tags = {"city": "Cluj", "City": "x", "site": "warehouse", "ports": ["a"], "other": "y",
+            "cert": {"$file": "x"}}
     assert module.build_metadata(fields, tags) == {"city": "Cluj"}
     assert module.build_metadata(fields, {"city": " "}) == {}
 

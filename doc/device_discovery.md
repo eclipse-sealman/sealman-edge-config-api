@@ -83,6 +83,7 @@ is exactly the same as the key of a field of the device type. The fields of the 
 types too.
 
 - Only top-level tags are read.
+- Only tags with a text, number or boolean value are copied.
 - A tag is not copied to a field of type `list`.
 - A tag that is null or an empty text is left out.
 - A value that the field rules do not accept, for example a wrong type or pattern, is left out.

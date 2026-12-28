@@ -73,7 +73,10 @@ def build_metadata(fields: dict, tags: dict) -> dict:
     metadata = {}
     for key, definition in fields.items():
         value = tags.get(key)
-        if definition.get("type") == "list" or value is None or (isinstance(value, str) and not value.strip()):
+        # Scalars only: an object such as {"$file": ...} would pass a file field and then fail the creation.
+        if definition.get("type") == "list" or not isinstance(value, (str, int, float, bool)):
+            continue
+        if isinstance(value, str) and not value.strip():
             continue
         try:
             validate_value(key, value, definition)
