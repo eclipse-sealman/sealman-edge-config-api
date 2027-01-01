@@ -8,6 +8,7 @@ from constants import (
     SEMS_URL, SEMS_USER, SEMS_PW, FIRMWARE_VERSION_PATTERN, JSON_OBJECT_TEMPLATE_VARIABLES, VARIABLE_DEVICE_TYPE_NAMES,
     BOOTSTRAP_SEMS_TEMPLATE_NAME, BOOTSTRAP_SEMS_DEVICE_TYPE, BOOTSTRAP_SEMS_VCC_DEVICE_TYPE,
     DEVICE_TYPE_BOUND_VARIABLES,
+    SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID, SEMS_EDGE_GATEWAY_VCC_DEVICE_TYPE_ID, SEMS_VPN_CLIENT_DEVICE_TYPE_ID,
 )
 from async_requests import post_async, get_async, delete_async
 from exceptions import SEMSError, SEMSFirmwareError
@@ -141,7 +142,7 @@ class SmartEMS:
                         "deviceType": {
                             "filterBy": "deviceType",
                             "filterType": "equalMultiple",
-                            "filterValue": [9, 10],
+                            "filterValue": [SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID, SEMS_EDGE_GATEWAY_VCC_DEVICE_TYPE_ID],
                         },
                     },
                 },
@@ -334,7 +335,7 @@ class SmartEMS:
                         "deviceType": {
                             "filterBy": "deviceType",
                             "filterType": "equalMultiple",
-                            "filterValue": [8],
+                            "filterValue": [SEMS_VPN_CLIENT_DEVICE_TYPE_ID],
                         },
                         "name": {
                             "filterBy": "name",
@@ -633,7 +634,7 @@ class SmartEMS:
                         "deviceType": {
                             "filterBy": "deviceType",
                             "filterType": "equalMultiple",
-                            "filterValue": [9, 10],
+                            "filterValue": [SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID, SEMS_EDGE_GATEWAY_VCC_DEVICE_TYPE_ID],
                         },
                         "enabled": {
                             "filterBy": "enabled",
@@ -651,7 +652,7 @@ class SmartEMS:
             for device in resp[uri].json().get("results"):
                 # skip eg in prio of eg+vpncc
                 if (
-                    device["deviceType"]["id"] == 9
+                    device["deviceType"]["id"] == SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID
                     and device["serialNumber"] in devices_last_seen
                 ):
                     continue
