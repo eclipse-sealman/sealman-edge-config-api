@@ -96,6 +96,10 @@ BOOTSTRAP_SEMS_TEMPLATE_NAME = os.getenv(
 BOOTSTRAP_SEMS_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_DEVICE_TYPE", "Edge gateway")
 # SEMS device type of devices which run the VPN container client; new devices get it while sems_edgegatewayvcc is true.
 BOOTSTRAP_SEMS_VCC_DEVICE_TYPE = os.getenv("BOOTSTRAP_SEMS_VCC_DEVICE_TYPE", "Edge gateway with VPN Container Client")
+# Ids of the SEMS device types; the defaults are the ids of a stock SEMS installation.
+SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID = int(os.getenv("SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID") or 9)
+SEMS_EDGE_GATEWAY_VCC_DEVICE_TYPE_ID = int(os.getenv("SEMS_EDGE_GATEWAY_VCC_DEVICE_TYPE_ID") or 10)
+SEMS_VPN_CLIENT_DEVICE_TYPE_ID = int(os.getenv("SEMS_VPN_CLIENT_DEVICE_TYPE_ID") or 8)
 EDGE_GATEWAY_VCC_VARIABLE = "sems_edgegatewayvcc"
 # Variables which follow the SEMS device type of a device: set when it is created, never pushed to existing devices.
 DEVICE_TYPE_BOUND_VARIABLES = frozenset({EDGE_GATEWAY_VCC_VARIABLE})

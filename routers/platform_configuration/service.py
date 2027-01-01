@@ -14,6 +14,7 @@ from constants import (
     CONFIG_TEST_DEVICE_NAME,
     EDGE_GATEWAY_VCC_VARIABLE,
     DEVICE_TYPE_BOUND_VARIABLES,
+    SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID,
 )
 from exceptions import APIError
 from smart_ems import SmartEMS, generate_resp_from_device_info, has_platform_template
@@ -110,7 +111,7 @@ async def _ensure_config_test_device(template: Dict[str, Any], variables: Dict[s
             "serialNumber": CONFIG_TEST_DEVICE_SERIAL,
             "registrationId": CONFIG_TEST_DEVICE_SERIAL,
             "description": "Permanent device used only to check the platform config; not in IoT Hub or the DB.",
-            "deviceType": str(template.get("deviceType", {}).get("id", 9)),
+            "deviceType": str(template.get("deviceType", {}).get("id", SEMS_EDGE_GATEWAY_DEVICE_TYPE_ID)),
             "variables": [{"name": n, "variableValue": v} for n, v in variables.items()],
             "enabled": True,
             "staging": False,
